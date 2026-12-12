@@ -187,4 +187,10 @@ class BrokerClient
         ], self::SYNC_TIMEOUT);
     }
 
+    public function policy(string $action, array $data = []): array
+    {
+        // Private loopback JSON body, never configd argv or UI log payloads.
+        return $this->request('POST', '/v1/policy', ['action'=>$action,'data'=>(object)$data], 180.0);
+    }
+
 }

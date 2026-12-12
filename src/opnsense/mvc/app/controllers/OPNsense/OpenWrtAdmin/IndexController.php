@@ -16,4 +16,14 @@ class IndexController extends \OPNsense\Base\IndexController
         $this->view->formGridRouter = $this->getFormGrid('dialogRouter');
         $this->view->pick('OPNsense/OpenWrtAdmin/index');
     }
+    public function logsAction()
+    {
+        // Reuse the installed native plugin-log viewer without modifying core.
+        $this->view->module = 'core';
+        $this->view->scope = 'openwrtadmin';
+        $this->view->service = '';
+        $this->view->default_log_severity = 'Debug';
+        $this->view->pick('OPNsense/OpenWrtAdmin/logs');
+    }
+
 }

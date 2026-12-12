@@ -4,6 +4,7 @@
     $(document).ready(function() {
         var tbody = $("#openwrtAdminDashboardRows");
         var statusLine = $("#openwrtAdminDashboardStatus");
+        var activeEvidence = null;
         var brokerBanner = "#openwrtAdminDashboardBrokerBanner";
         var dhcpDescriptionsByAddress = {{ dhcpDescriptionsByAddress|json_encode }};
 
@@ -195,6 +196,7 @@
         }
 
         function renderRows(routers) {
+            tbody.find("button").each(function() { $(this).popover("destroy"); });
             tbody.empty();
 
             if (!routers.length) {
@@ -213,23 +215,77 @@
             routers.forEach(function(router) {
                 var hostname = router.detected_hostname || router.configured_hostname || "";
                 var description = descriptionFallback(router);
-                var statusText = router.status_text || "Unknown";
-                var statusClass = "label-danger";
+                var health = router.health || {};
+                var severity = health.severity || "unknown";
+                var statusText = health.state === "current" ? severity : (health.state || "unknown");
+                var statusClass = {"ok": "label-success", "warning": "label-warning",
+                                   "critical": "label-danger"}[severity] || "label-default";
+                var metricLabels = {memory_available_pct: "Memory available", root_used_pct: "Root disk used", load_1m: "1-minute load"};
+                var comparisons = {"&lt;": "<", "&gt;=": ">=", "&gt;": ">", "&lt;=": "<="};
+                var details = $("<div>");
+                var labels = {ok: "Healthy", warning: "Warning", critical: "Critical", unknown: "Unknown", stale: "No recent data", unreachable: "Offline"};
+                var failures = (health.reasons || []).filter(function(r) {return r.severity === "warning" || r.severity === "critical";});
+                var shortLabels = {memory_available_pct: "memory", root_used_pct: "disk", load_1m: "load"};
+                statusText = labels[statusText] || "Unknown";
+                if (health.state === "current" && failures.length) statusText += " · " + failures.map(function(r) {return shortLabels[r.code] || r.code;}).join(", ");
+                details.append($("<div>", {class: "small"}).text("Updated " + (health.observed_at ? new Date(health.observed_at).toLocaleTimeString() : "never") + " · snapshot"));
+                if (health.state !== "current") {
+                    details.append($("<div>").text(health.state === "unreachable" ? "AP did not answer the last poll." : "Waiting for a recent poll."));
+                } else {
+                    (health.reasons || []).forEach(function(reason) {
+                        details.append($("<div>", {class: "small"}).text(
+                            (metricLabels[reason.code] || reason.code) + ": " +
+                            (reason.observed === null ? "unavailable" :
+                                Number(reason.observed).toFixed(reason.code === "load_1m" ? 2 : 0) + (/_pct$/.test(reason.code) ? "%" : "")) +
+                            (["warning", "critical"].indexOf(reason.severity) === -1 ? "" : " (" + reason.severity + " " +
+                                (comparisons[reason.comparison] || reason.comparison) + " " + reason.threshold + (/_pct$/.test(reason.code) ? "%" : "") + ")")));
+                    });
+                }
 
-                if (router.reachable) {
-                    if (statusText.indexOf("Healthy") === 0) {
-                        statusText = "ok";
-                        statusClass = "label-success";
-                    } else if (statusText.indexOf("Warning") === 0) {
-                        statusText = "warning";
-                        statusClass = "label-warning";
-                    } else if (statusText.indexOf("Critical") === 0) {
-                        statusText = "critical";
-                        statusClass = "label-danger";
-                    } else {
-                        statusClass = "label-success";
+                var badge = $("<button>", {
+                    type: "button", class: "label " + statusClass,
+                    style: "border: 0; cursor: help;",
+                    "aria-label": statusText + ": view AP health evidence",
+                    "aria-expanded": "false",
+                    text: statusText + " ⓘ"
+                });
+                var pinned = false;
+                var hideTimer;
+                badge.popover({container: "body", placement: "auto right", trigger: "manual",
+                    html: false, title: "AP health — " + (hostname || router.address),
+                    content: details.children().map(function() { return $(this).text(); }).get().join("\n")});
+                function showEvidence() {
+                    window.clearTimeout(hideTimer);
+                    if (activeEvidence && activeEvidence !== badge) {
+                        activeEvidence.popover("hide").attr("aria-expanded", "false");
+                    }
+                    activeEvidence = badge;
+                    badge.popover("show").attr("aria-expanded", "true");
+                    var tipId = badge.attr("aria-describedby");
+                    if (tipId) {
+                        var tip = $("#" + tipId);
+                        tip.find(".popover-content").css("white-space", "pre-line");
+                        tip.off("mouseenter mouseleave").on("mouseenter", function() {
+                            window.clearTimeout(hideTimer);
+                        }).on("mouseleave", scheduleHide);
                     }
                 }
+                function hideEvidence() {
+                    badge.popover("hide").attr("aria-expanded", "false");
+                    if (activeEvidence === badge) activeEvidence = null;
+                }
+                function scheduleHide() {
+                    hideTimer = window.setTimeout(function() {
+                        if (!pinned && !badge.is(":focus")) hideEvidence();
+                    }, 200);
+                }
+                badge.on("mouseenter focus", showEvidence)
+                    .on("mouseleave", scheduleHide)
+                    .on("blur", function() { pinned = false; hideEvidence(); })
+                    .on("click", function() { pinned = !pinned; if (pinned) showEvidence(); else hideEvidence(); })
+                    .on("keydown", function(event) {
+                        if (event.key === "Escape") { pinned = false; hideEvidence(); }
+                    });
 
                 tbody.append(
                     $("<tr>")
@@ -242,12 +298,7 @@
                             )
                         )
                         .append(
-                            $("<td>").append(
-                                $("<span>", {
-                                    class: "label " + statusClass,
-                                    text: statusText
-                                })
-                            )
+                            $("<td>").append(badge)
                         )
                         .append($("<td>").text(formatLoad(router.load_1m)))
                         .append($("<td>").text(openwrtAdminFormatUptime(router.uptime_seconds)))
@@ -263,6 +314,8 @@
         function refreshDashboard() {
             openwrtAdminUpdateBrokerBanner(brokerBanner);
             ajaxCall("/api/openwrtadmin/service/routers/", {}, function(data) {
+                // Keep the focused/hovered evidence readable; refresh resumes after dismissal.
+                if (activeEvidence) return;
                 renderRows(Array.isArray(data.routers) ? data.routers : []);
                 statusLine.text("{{ lang._('Updated') }} " + new Date().toLocaleTimeString());
             });

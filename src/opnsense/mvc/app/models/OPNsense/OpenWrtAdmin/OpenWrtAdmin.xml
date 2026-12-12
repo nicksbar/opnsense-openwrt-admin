@@ -38,6 +38,13 @@
                 <MinimumValue>7</MinimumValue>
                 <MaximumValue>730</MaximumValue>
             </stats_retention_days>
+            <health_memory_warning type="IntegerField"><Default>20</Default><MinimumValue>1</MinimumValue><MaximumValue>99</MaximumValue></health_memory_warning>
+            <health_memory_critical type="IntegerField"><Default>10</Default><MinimumValue>1</MinimumValue><MaximumValue>99</MaximumValue></health_memory_critical>
+            <health_disk_warning type="IntegerField"><Default>85</Default><MinimumValue>1</MinimumValue><MaximumValue>100</MaximumValue></health_disk_warning>
+            <health_disk_critical type="IntegerField"><Default>95</Default><MinimumValue>1</MinimumValue><MaximumValue>100</MaximumValue></health_disk_critical>
+            <health_load_warning type="IntegerField"><Default>2</Default><MinimumValue>1</MinimumValue><MaximumValue>128</MaximumValue></health_load_warning>
+            <health_load_critical type="IntegerField"><Default>4</Default><MinimumValue>1</MinimumValue><MaximumValue>128</MaximumValue></health_load_critical>
+            <health_stale_polls type="IntegerField"><Default>3</Default><MinimumValue>2</MinimumValue><MaximumValue>20</MaximumValue></health_stale_polls>
         </settings>
         <routers>
             <router type="ArrayField">

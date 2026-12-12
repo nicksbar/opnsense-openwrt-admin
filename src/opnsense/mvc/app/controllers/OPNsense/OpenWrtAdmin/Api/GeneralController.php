@@ -21,16 +21,40 @@ class GeneralController extends ApiMutableModelControllerBase
 
     public function getAction()
     {
-        return ['settings' => $this->getModel()->settings->getNodes()];
+        $settings = $this->getModel()->settings->getNodes();
+        // Server-owned credential: never serialize it into browser/API responses.
+        unset($settings['managed_private_key']);
+        return ['settings' => $settings];
+    }
+
+    public function revealManagedPrivateKeyAction()
+    {
+        $this->response->setHeader('Cache-Control', 'no-store');
+        $this->response->setHeader('Pragma', 'no-cache');
+        if (!$this->request->isPost()) {
+            return ['result' => 'failed', 'message' => 'POST required'];
+        }
+        // Explicit authenticated reveal only; ordinary getAction never returns it.
+        $key = (string)$this->getModel()->settings->managed_private_key;
+        if (trim($key) === '') {
+            return ['result' => 'failed', 'message' => 'No managed private key configured.'];
+        }
+        return ['result' => 'ok', 'private_key' => $key];
     }
 
     public function setAction()
     {
         $result = ['result' => 'failed'];
         if ($this->request->isPost() && $this->request->hasPost('settings')) {
+            $settings = $this->editableSettings($this->request->getPost('settings'));
+            if ($settings === null) {
+                return ['result' => 'failed', 'message' => 'Settings object required.'];
+            }
             Config::getInstance()->lock();
             $mdl = $this->getModel();
-            $mdl->settings->setNodes($this->request->getPost('settings'));
+            $healthError = $this->healthSettingsError($settings);
+            if ($healthError !== null) { return ['result'=>'failed', 'message'=>$healthError]; }
+            $mdl->settings->setNodes($settings);
             $result = $this->validate($mdl->settings, 'settings');
             if (empty($result['result'])) {
                 $saveResult = $this->save(false, true);
@@ -46,6 +70,37 @@ class GeneralController extends ApiMutableModelControllerBase
         return $result;
     }
 
+    private function editableSettings($settings): ?array
+    {
+        if (!is_array($settings)) {
+            return null;
+        }
+        // The explicit generation action owns replacement; blank/stale forms must
+        // not clear keys or replace a keypair while other settings are saved.
+        unset($settings['managed_private_key'], $settings['managed_public_key']);
+        return $settings;
+    }
+
+    private function healthSettingsError(array $posted): ?string
+    {
+        $defaults = ['health_memory_warning'=>20, 'health_memory_critical'=>10, 'health_disk_warning'=>85, 'health_disk_critical'=>95, 'health_load_warning'=>2, 'health_load_critical'=>4, 'health_stale_polls'=>3];
+        $values = array_replace($defaults, $this->getModel()->settings->getNodes(), $posted);
+        foreach ($defaults as $key=>$default) {
+            if ($values[$key] === '') { $values[$key] = $default; }
+            if (filter_var($values[$key], FILTER_VALIDATE_INT) === false) {
+                return 'Health thresholds must be whole numbers.';
+            }
+        }
+        foreach (['memory','disk','load'] as $metric) {
+            $warn=(int)$values['health_'.$metric.'_warning'];
+            $crit=(int)$values['health_'.$metric.'_critical'];
+            if ($metric === 'memory' ? $crit >= $warn : $crit <= $warn) {
+                return $metric === 'memory' ? 'Memory critical must be below warning.' : ucfirst($metric).' critical must exceed warning.';
+            }
+        }
+        return null;
+    }
+
     public function generateManagedKeypairAction()
     {
         if (!$this->request->isPost()) {
@@ -57,7 +112,10 @@ class GeneralController extends ApiMutableModelControllerBase
 
         $postedSettings = $this->request->getPost('settings');
         if (is_array($postedSettings)) {
-            $mdl->settings->setNodes($postedSettings);
+            $editable = $this->editableSettings($postedSettings);
+            $healthError = $this->healthSettingsError($editable);
+            if ($healthError !== null) { return ['result'=>'failed', 'message'=>$healthError]; }
+            $mdl->settings->setNodes($editable);
         }
 
         $comment = trim((string)$mdl->settings->managed_key_comment);

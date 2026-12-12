@@ -1,5 +1,6 @@
 import importlib.util
 import tempfile
+import sys
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,6 +9,7 @@ from unittest import mock
 
 BROKER_PATH = Path(__file__).resolve().parents[1] / "src/opnsense/scripts/OPNsense/OpenWrtAdmin/broker.py"
 
+sys.path.insert(0,str(BROKER_PATH.parent))
 
 def load_broker_module():
     spec = importlib.util.spec_from_file_location("openwrtadmin_broker", BROKER_PATH)
@@ -31,6 +33,22 @@ class BrokerStateTestCase(unittest.TestCase):
     def tearDown(self):
         self.state.close()
         self.tempdir.cleanup()
+
+    def test_roaming_baseline_is_blocked_without_credentials_or_ssh(self):
+        router = {"router_uuid": "router-1", "address": "192.0.2.10"}
+        with mock.patch.object(self.state, "resolve_private_key") as key, \
+                mock.patch.object(self.state, "run_ssh") as ssh:
+            result = self.state.perform_router_action(router, {}, "apply_roaming_baseline")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "legacy_configuration_removed")
+        self.assertIn("profiles and groups", result["message"])
+        key.assert_not_called()
+        ssh.assert_not_called()
+
+    def test_roaming_baseline_missing_router_fields_still_fails_closed(self):
+        result = self.state.perform_router_action({}, {}, "apply_roaming_baseline")
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error_code"], "legacy_configuration_removed")
 
     def test_merge_system_hostname_preserves_target_hostname(self):
         source = "\n".join(
@@ -77,66 +95,14 @@ class BrokerStateTestCase(unittest.TestCase):
         self.assertEqual(len(backups_after_duplicate), 8)
         self.assertEqual(backups_after_duplicate[0]["content_hash"], backups[0]["content_hash"])
 
-    def test_sync_system_config_preserves_target_hostname(self):
-        routers = {
-            "source": {
-                "router_uuid": "source",
-                "address": "10.0.0.10",
-                "hostname": "AP-100",
-                "sync_system_config_from": "",
-                "ssh_key_ref": "system:/root/.ssh/id_ed25519.pub",
-            },
-            "target": {
-                "router_uuid": "target",
-                "address": "10.0.0.11",
-                "hostname": "AP-101",
-                "sync_system_config_from": "source",
-                "ssh_key_ref": "system:/root/.ssh/id_ed25519.pub",
-            },
-        }
-        fetched = {
-            "source": {
-                "ok": True,
-                "content": "config system\n\toption hostname 'AP-100'\n\toption timezone 'UTC'\n",
-                "content_hash": "source-hash",
-            },
-            "target": {
-                "ok": True,
-                "content": "config system\n\toption hostname 'AP-101'\n\toption timezone 'CET-1CEST'\n",
-                "content_hash": "target-hash",
-            },
-        }
-
-        applied = {}
-
-        def fake_apply(router, settings, config_type, content, current_target_content=None, preserve_target_hostname=False):
-            applied["router_uuid"] = router["router_uuid"]
-            applied["config_type"] = config_type
-            applied["content"] = content
-            applied["current_target_content"] = current_target_content
-            applied["preserve_target_hostname"] = preserve_target_hostname
-            merged = content
-            if config_type == "system" and preserve_target_hostname:
-                merged = self.state.merge_system_hostname(content, current_target_content or "")
-            self.state.store_config_snapshot(router["router_uuid"], config_type, merged, "2026-04-09T00:00:00+00:00")
-            return {"ok": True, "message": "ok"}
-
-        with mock.patch.object(self.state, "fetch_all_configs", return_value=({}, routers, fetched)), \
-            mock.patch.object(self.state, "status_row", side_effect=lambda router_uuid: {
-                "source": {"hardware_model": "D-Link"},
-                "target": {"hardware_model": "D-Link"},
-            }[router_uuid]), \
-            mock.patch.object(self.state, "apply_router_config", side_effect=fake_apply):
+    def test_legacy_sync_is_removed_without_reading_or_writing_aps(self):
+        with mock.patch.object(self.state, "fetch_all_configs") as fetch, \
+                mock.patch.object(self.state, "apply_router_config") as apply:
             result = self.state.sync_configs_by_type(["target"], "system")
-
-        self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["changed"], 1)
-        self.assertTrue(applied["preserve_target_hostname"])
-        self.assertEqual(applied["router_uuid"], "target")
-
-        stored = self.state.config_backup_content("target", "system", self.state.config_backups("target", "system")[0]["content_hash"])
-        self.assertIn("option hostname 'AP-101'", stored)
-        self.assertNotIn("option hostname 'AP-100'", stored)
+        self.assertEqual(result["status"], "error")
+        self.assertEqual(result["error_code"], "legacy_configuration_removed")
+        fetch.assert_not_called()
+        apply.assert_not_called()
 
     def test_classify_ssh_error_maps_common_failures(self):
         self.assertEqual(self.module.classify_ssh_error("ssh: connect to host 10.0.0.1 port 22: No route to host"), "No route to host")
@@ -320,6 +286,15 @@ class BrokerStateTestCase(unittest.TestCase):
         self.assertEqual(network_stats[1]["worst_signal_dbm"], -64)
 
     def test_stats_rows_aggregate_hourly_data_across_aps(self):
+        # Fixture timestamps must not age out as the real wall clock advances.
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 4, 9, 1, 0, 0, tzinfo=timezone.utc)
+
+        clock = mock.patch.object(self.module, "datetime", FrozenDateTime)
+        clock.start()
+        self.addCleanup(clock.stop)
         routers = [
             {
                 "router_uuid": "router-1",

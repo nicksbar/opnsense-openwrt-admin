@@ -102,6 +102,16 @@ class ServiceController extends ApiControllerBase
         // Lease-derived values take priority for hostname; config-derived values take priority
         // for description.  The first value seen for each field wins within each source.
         $maps = $this->parseDhcpLeaseHints();
+        // Same read-only configd action used by OPNsense's Kea leases UI.
+        try {
+            $kea = DhcpHelper::keaLeaseHints((string)(new Backend())->configdpRun('kea list leases4'));
+            foreach (['by_mac', 'by_address'] as $key) {
+                $maps[$key] = array_replace($maps[$key], $kea[$key]);
+            }
+        } catch (\Throwable $error) {
+            // Missing/disabled Kea must not hide wireless clients or legacy DHCP hints.
+            Logger::warning('ui.clients.kea_unavailable', ['reason' => 'lease_lookup_failed']);
+        }
 
         foreach (DhcpHelper::staticMapsByMac() as $mac => $entry) {
             if ($mac !== '') {
@@ -110,6 +120,8 @@ class ServiceController extends ApiControllerBase
                     'hostname'    => $existing['hostname']    !== '' ? $existing['hostname']    : $entry['hostname'],
                     'description' => $entry['description']    !== '' ? $entry['description']    : $existing['description'],
                     'ip_address'  => $existing['ip_address']  !== '' ? $existing['ip_address']  : $entry['ip_address'],
+                    'source' => $existing['source'] ?? 'static_map',
+                    'lease_expires_at' => $existing['lease_expires_at'] ?? null,
                 ];
             }
 
@@ -193,16 +205,14 @@ class ServiceController extends ApiControllerBase
                 continue;
             }
 
-            $mac = strtolower(trim((string)($row['client_mac'] ?? '')));
+            $mac = DhcpHelper::normalizeMac((string)($row['client_mac'] ?? ''));
             if ($mac === '') {
                 continue;
             }
 
             $ipAddress = trim((string)($row['ip_address'] ?? ''));
             $dhcpHint = $dhcpMaps['by_mac'][$mac] ?? null;
-            if ($dhcpHint === null && $ipAddress !== '') {
-                $dhcpHint = $dhcpMaps['by_address'][strtolower($ipAddress)] ?? null;
-            }
+
 
             if (!isset($clientsByMac[$mac])) {
                 $hostnameGuess = trim((string)($dhcpHint['hostname'] ?? ''));
@@ -213,6 +223,8 @@ class ServiceController extends ApiControllerBase
                 $clientsByMac[$mac] = [
                     'mac' => $mac,
                     'hostname' => $hostnameGuess,
+                    'identity_source' => $dhcpHint['source'] ?? ($dhcpHint ? 'dhcp' : 'unknown'),
+                    'lease_expires_at' => $dhcpHint['lease_expires_at'] ?? null,
                     'description_guess' => trim((string)($dhcpHint['description'] ?? '')),
                     'ip_address' => $ipAddress !== '' ? $ipAddress : trim((string)($dhcpHint['ip_address'] ?? '')),
                     'associations' => [],
@@ -312,7 +324,7 @@ class ServiceController extends ApiControllerBase
         return $this->brokerFailure($result, 'Broker request failed.');
     }
 
-    private const ALLOWED_BULK_ACTIONS = ['reboot', 'radios_on', 'radios_off', 'sync_configs', 'apply_roaming_baseline', 'sys_update'];
+    private const ALLOWED_BULK_ACTIONS = ['reboot', 'radios_on', 'radios_off'];
 
     public function bulkActionAction()
     {
@@ -413,38 +425,8 @@ class ServiceController extends ApiControllerBase
 
     public function restoreConfigBackupAction()
     {
-        $routerUuid = trim((string)$this->request->getPost('router_uuid'));
-        $configType = trim((string)$this->request->getPost('config_type'));
-        $contentHash = trim((string)$this->request->getPost('content_hash'));
-        if ($routerUuid === '' || $configType === '' || $contentHash === '') {
-            return ['status' => 'error', 'message' => 'Router, config type and backup are required.'];
-        }
-
-        Logger::info('ui.config_restore.request', [
-            'router_uuid' => $routerUuid,
-            'config_type' => $configType,
-            'content_hash' => $contentHash,
-        ]);
-        $result = (new BrokerClient())->restoreConfigBackup($routerUuid, $configType, $contentHash);
-        if (!empty($result['body']) && is_array($result['body'])) {
-            Logger::info('ui.config_restore.result', [
-                'router_uuid' => $routerUuid,
-                'config_type' => $configType,
-                'status' => $result['body']['status'] ?? null,
-                'message' => $result['body']['message'] ?? null,
-                'restored' => $result['body']['restored'] ?? null,
-            ]);
-            return $result['body'];
-        }
-
-        Logger::error('ui.config_restore.broker_failure', [
-            'router_uuid' => $routerUuid,
-            'config_type' => $configType,
-            'http_status' => $result['status'] ?? 0,
-            'timed_out' => $result['timed_out'] ?? false,
-            'error' => $result['error'] ?? null,
-        ]);
-        return $this->brokerFailure($result, 'Broker request failed.');
+        return ['status'=>'error','message'=>'Legacy whole-file restore was retired. Use Configuration profiles and reviewed native applies.'];
     }
+
 
 }

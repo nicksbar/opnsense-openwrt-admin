@@ -1,0 +1,47 @@
+name: Offline regression checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: node:22-bookworm
+    steps:
+      - name: Install test tools in disposable job container
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends python3 php-cli bash git ca-certificates
+      - name: Checkout reviewed source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Trust only the mounted checkout for container Git checks
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git rev-parse --show-toplevel
+      - name: Check tools
+        run: |
+          python3 --version
+          bash --version
+          node --version
+          php --version
+      - name: Python, shell and PHP fixtures (no AP access)
+        run: bash scripts/check.sh
+      - name: PHP syntax
+        run: |
+          find src -type f -name '*.php' -print0 |
+            xargs -0 -r -n 1 php -l
+      - name: Fleet UI JavaScript syntax
+        run: python3 scripts/check_ui_scripts.py

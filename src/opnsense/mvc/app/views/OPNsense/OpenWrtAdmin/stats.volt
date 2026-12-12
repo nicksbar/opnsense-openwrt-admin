@@ -33,7 +33,8 @@
     }
 
     .openwrt-admin-stats-chart-note {
-        color: #6b7280;
+        color: inherit;
+        opacity: 0.8;
         font-size: 12px;
         margin-top: 8px;
     }
@@ -56,6 +57,8 @@
         var emptyState = $("#openwrtAdminStatsEmpty");
         var clientsChart;
         var signalChart;
+        var statsRequest;
+        var statsSequence = 0;
 
         function formatLocalInputValue(date) {
             function pad(value) {
@@ -188,7 +191,7 @@
                     pointRadius: 1.2,
                     pointHoverRadius: 4,
                     tension: 0.2,
-                    spanGaps: true,
+                    spanGaps: false,
                     fill: false
                 });
                 datasets.push({
@@ -200,7 +203,7 @@
                     pointRadius: 0,
                     pointHoverRadius: 3,
                     tension: 0.2,
-                    spanGaps: true,
+                    spanGaps: false,
                     fill: false
                 });
                 datasets.push({
@@ -212,7 +215,7 @@
                     pointRadius: 0,
                     pointHoverRadius: 3,
                     tension: 0.2,
-                    spanGaps: true,
+                    spanGaps: false,
                     fill: false
                 });
             });
@@ -325,6 +328,15 @@
 
         function renderStats(data) {
             var rows = Array.isArray(data.rows) ? data.rows : [];
+            var hours = {}, networks = {}, newest = "";
+            rows.forEach(function(row) {
+                hours[row.hour_bucket] = true;
+                networks[row.network_name] = true;
+                if (row.hour_bucket > newest) { newest = row.hour_bucket; }
+            });
+            $("#openwrtAdminStatsSummary").text(rows.length ?
+                Object.keys(networks).length + " networks · " + Object.keys(hours).length +
+                " hourly buckets · Latest " + formatDateTime(newest) : "No history for these filters");
             ensureCharts();
 
             clientsChart.data.datasets = buildClientDatasets(rows);
@@ -366,9 +378,30 @@
         }
 
         function loadStats() {
+            var filters = currentFilters();
+            if (!filters.start_at || !filters.end_at || filters.start_at >= filters.end_at) {
+                statusLine.text("{{ lang._('Choose a valid start and end time.') }}");
+                return;
+            }
+            var sequence = ++statsSequence;
+            if (statsRequest) { statsRequest.abort(); }
+            statusLine.text("{{ lang._('Loading…') }}");
             openwrtAdminUpdateBrokerBanner(brokerBanner);
-            ajaxCall("/api/openwrtadmin/service/stats/", currentFilters(), function(data) {
+            statsRequest = $.ajax({
+                url: "/api/openwrtadmin/service/stats/",
+                type: "POST", dataType: "json",
+                data: filters, timeout: 30000
+            }).done(function(data) {
+                if (sequence !== statsSequence) { return; }
+                if (!data || data.status !== "ok" || !Array.isArray(data.rows)) {
+                    statusLine.text("{{ lang._('Refresh failed · displayed history may be stale') }}");
+                    return;
+                }
                 renderStats(data);
+            }).fail(function(xhr, reason) {
+                if (sequence === statsSequence && reason !== "abort") {
+                    statusLine.text("{{ lang._('Refresh failed · displayed history may be stale') }}");
+                }
             });
         }
 
@@ -458,6 +491,7 @@
                         </div>
                     </div>
 
+                    <p id="openwrtAdminStatsSummary" role="status" aria-live="polite"></p>
                     <hr />
 
                     <div class="box box-default">
@@ -468,7 +502,7 @@
                             <div class="openwrt-admin-stats-chart-wrap">
                                 <canvas id="openwrtAdminClientsChart"></canvas>
                             </div>
-                            <div class="openwrt-admin-stats-chart-note">{{ lang._('Each line shows the hourly average number of currently associated clients for one Wi-Fi network.') }}</div>
+                            <div class="openwrt-admin-stats-chart-note">{{ lang._('Hourly average per reporting AP, grouped by network—not a fleet client total.') }}</div>
                         </div>
                     </div>
 

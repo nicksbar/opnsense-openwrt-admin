@@ -4,9 +4,12 @@
             <Dashboard order="10" url="/ui/openwrtadmin/dashboard"/>
             <ClientStats VisibleName="Clients" order="20" url="/ui/openwrtadmin/client_stats"/>
             <Stats order="30" url="/ui/openwrtadmin/stats"/>
-            <Routers order="40" url="/ui/openwrtadmin"/>
-            <Settings order="50" url="/ui/openwrtadmin/general"/>
-            <LogFile VisibleName="Log File" order="60" url="/ui/diagnostics/log/core/openwrtadmin"/>
+            <Routers VisibleName="Inventory" order="40" url="/ui/openwrtadmin"/>
+            <Configuration VisibleName="Configuration" order="45" url="/ui/openwrtadmin/configuration"/>
+            <Packages VisibleName="Packages &amp; firmware" order="47" url="/ui/openwrtadmin/packages"/>
+            <Diagnostics VisibleName="Fleet diagnostics" order="48" url="/ui/openwrtadmin/diagnostics"/>
+            <Settings VisibleName="Plugin Settings" order="50" url="/ui/openwrtadmin/general"/>
+            <Logs VisibleName="Logs" order="60" url="/ui/openwrtadmin/logs"/>
         </OpenWrtAdmin>
     </Services>
 </menu>
