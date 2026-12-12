@@ -20,6 +20,9 @@ Python, PHP, Bash and Git, then runs offline fixtures, all PHP source lint and
 fleet JavaScript syntax. Checkout is SHA-pinned, repository permissions are
 read-only and Git credentials are not persisted. No secrets, live-device access,
 deployment or self-hosted runner are required. PHP lint failures fail the job.
+The job trusts only its exact mounted checkout for Git ownership checks; the
+checkout action's temporary safe-directory configuration is not assumed to
+persist into later container shell steps.
 
 The existing `.gitea/workflows/offline-tests.yml` uses self-hosted Linux labels
 and the same offline check commands. Runner assignment is installation-specific.
