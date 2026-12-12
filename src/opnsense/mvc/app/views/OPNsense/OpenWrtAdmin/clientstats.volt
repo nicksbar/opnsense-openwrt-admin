@@ -127,7 +127,13 @@
                 tbody.append(
                     $("<tr>")
                         .append($("<td>").text(client.mac || ""))
-                        .append($("<td>").text(hostname))
+                        .append($("<td>").append($("<div>").text(hostname)).append(
+                            $("<div>", {class: "small text-muted"}).text(
+                                "Lease/identity source: " + (client.identity_source || "unknown") +
+                                (client.lease_expires_at ? " · lease expires " +
+                                    new Date(client.lease_expires_at * 1000).toLocaleString() : "")
+                            )
+                        ))
                         .append($("<td>").text(ipAddress))
                         .append($("<td>").text(description))
                         .append($("<td>").append(

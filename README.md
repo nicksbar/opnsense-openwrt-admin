@@ -7,42 +7,11 @@ OPNsense plugin for managing a fleet of OpenWrt access points and routers from a
 - **Router inventory** — register OpenWrt routers by address, with live status polling (load, uptime, memory, firmware version, hardware model)
 - **Wi-Fi client visibility** — see all associated clients across all APs in one table, with signal strength, throughput, and DHCP hostname enrichment
 - **Historical stats** — graph hourly client counts and signal quality per Wi-Fi network over time, filterable by AP, network, and time window
-- **Config sync** — push a source router's `wireless`, `system`, `firewall`, `dhcp`, or `rpcd` config to other routers of the same hardware model (system hostname is always preserved on the target)
-- **Config backups** — the broker keeps a rolling history of each config type per router; backups can be restored from the UI
-- **Bulk actions** — reboot, enable/disable Wi-Fi radios, or sync configs on multiple selected routers at once
+- **Configuration profiles** — selectively import settings, assign profiles to AP groups, review per-AP changes, and apply sequentially with timed rollback
+- **Centralized logs** — bounded AP history, filtered pagination, reversible forwarding, and optional host-key-pinned SSH tunnels
+- **Read-only diagnostics** — durable background collection jobs, per-AP evidence, explicit interruption recovery, and non-destructive archival
+- **Package planning** — compare required/forbidden packages and hardware constraints; package and firmware execution remain disabled
 - **Managed SSH keypair** — generate a dedicated ed25519 keypair stored in the plugin config; or use any existing system key
-
-## Screenshots
-
-### Dashboard
-
-Live fleet overview with router health, hardware, channel selection, radio-level client distribution, signal quality, and sampled bandwidth.
-
-![Dashboard overview](img/scrn-01-dashboard.png)
-
-### Client Stats
-
-Cross-AP client view with inferred hostname and IP address from DHCP data, plus AP association, signal strength, and traffic counters.
-
-![Client stats page](img/scrn-02-clients.png)
-
-### Routers
-
-Inventory and operations view for selecting routers, checking sync state, and triggering bulk actions such as config sync, roaming baseline rollout, reboot, or system updates.
-
-![Routers list with bulk actions](img/scrn-03-routers.png)
-
-### Router Config
-
-Per-router configuration screen with SSH key selection, config parent relationships, and restore controls for stored config backups.
-
-![Router configuration modal](img/scrn-04-router-config.png)
-
-### Logging
-
-Dedicated plugin log output for broker lifecycle events, UI-triggered actions, config syncs, and Wi-Fi client movement between access points.
-
-![Plugin log view](img/scrn-05-logs.png)
 
 ## Architecture
 
@@ -114,11 +83,10 @@ rm -f /var/lib/php/tmp/opnsense_menu_cache.xml
 
 The UI is available at `/ui/openwrtadmin`.
 
-For local development, `scripts/deploy-dev.sh` can be used to copy files to a target firewall, refresh caches, reload syslog templates, restart `configd`, and restart the broker service.
-
-```sh
-scripts/deploy-dev.sh my-opnsense-host
-```
+The legacy `scripts/deploy-dev.sh` is disabled. Review the bounded release,
+backup, migration and activation procedures in
+[DEPLOYMENT.md](docs/DEPLOYMENT.md) before installing this fork. The manual copy
+commands above describe file locations, not a safe upgrade or rollback.
 
 ## Configuration
 
@@ -138,7 +106,7 @@ Changes to poll interval, max parallel polls, SSH timeouts, backup limit, and ho
 Per-router settings (under **Services → OpenWrt Admin → Routers**):
 - **SSH username** — defaults to `root`; change if you use a dedicated SSH user
 - **SSH public key** — select the firewall key to authorize on this router
-- **Sync source** — set independently per config type (Wi-Fi, system, firewall, DHCP, rpcd)
+- **AP group** — manage selected settings through configuration profiles; legacy whole-config synchronization is quarantined
 
 ## Testing
 
@@ -149,6 +117,12 @@ make test
 # or
 python3 -m unittest discover -s tests -p 'test_*.py'
 ```
+
+For Python, shell and optional PHP fixtures, run `bash scripts/check.sh`.
+GitHub Actions also requires PHP lint and fleet JavaScript syntax checks in an
+isolated Linux container without AP credentials or deployment access. Native
+OPNsense and live UI acceptance remain separate gates; see
+[the validation matrix](docs/VALIDATION_MATRIX.md).
 
 # AI Disclosure
 

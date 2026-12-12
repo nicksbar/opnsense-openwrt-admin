@@ -12,12 +12,6 @@
         <help>The SSH public key generated and stored by this plugin. Copy this key into /root/.ssh/authorized_keys on each router, or use the Copy Public Key button below.</help>
     </field>
     <field>
-        <id>settings.managed_private_key</id>
-        <label>Managed private key</label>
-        <type>textbox</type>
-        <help>WARNING: This private key is stored in plain text in config.xml and is included in OPNsense configuration backups. Keep backups secure. The broker uses this key to authenticate with your routers over SSH.</help>
-    </field>
-    <field>
         <id>settings.poll_interval_seconds</id>
         <label>Poll interval (seconds)</label>
         <type>text</type>
@@ -53,4 +47,11 @@
         <type>text</type>
         <help>How long hourly Wi-Fi client and signal history is retained before cleanup. Default: 90 days (about 3 months).</help>
     </field>
+    <field><id>settings.health_memory_warning</id><label>Memory warning: available below (%)</label><type>text</type><help>Default 20%. Applies immediately after saving.</help></field>
+    <field><id>settings.health_memory_critical</id><label>Memory critical: available below (%)</label><type>text</type><help>Must be below the memory warning. Default 10%.</help></field>
+    <field><id>settings.health_disk_warning</id><label>Disk warning: used at or above (%)</label><type>text</type><help>Root filesystem. Default 85%.</help></field>
+    <field><id>settings.health_disk_critical</id><label>Disk critical: used at or above (%)</label><type>text</type><help>Must exceed the disk warning. Default 95%.</help></field>
+    <field><id>settings.health_load_warning</id><label>Load warning: at or above</label><type>text</type><help>Absolute 1-minute load, not per CPU. Default 2.</help></field>
+    <field><id>settings.health_load_critical</id><label>Load critical: at or above</label><type>text</type><help>Must exceed the load warning. Default 4.</help></field>
+    <field><id>settings.health_stale_polls</id><label>Stale after poll intervals</label><type>text</type><help>Default 3: 180 seconds at a 60-second poll interval. Stale is not a resource warning.</help></field>
 </form>

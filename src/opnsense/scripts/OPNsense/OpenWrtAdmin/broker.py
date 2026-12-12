@@ -151,10 +151,19 @@ def compact_json(data):
     return json.dumps(data, separators=(",", ":"))
 
 
+def safe_log_value(value, name="", depth=0):
+    from ap_logs import sanitize
+    if depth>8:return "[omitted]"
+    if re.search(r"(?i)(password|passwd|passphrase|psk|secret|private_key|public_key|fingerprint|token|authorization|cookie|sessionid|ubus_rpc_session)",name):return "[redacted]"
+    if isinstance(value,dict):return {str(k):safe_log_value(v,str(k),depth+1) for k,v in value.items()}
+    if isinstance(value,(list,tuple)):return [safe_log_value(v,depth=depth+1) for v in value[:64]]
+    return sanitize(value) if isinstance(value,str) else value
+
+
 def log_event(priority, event, **fields):
-    payload = {"event": event}
+    payload = {"event": safe_log_value(event)}
     if fields:
-        payload["context"] = fields
+        payload["context"] = safe_log_value(fields)
     syslog.syslog(priority, compact_json(payload))
 
 
@@ -163,9 +172,9 @@ def log_exception(event, exc):
     log_event(
         syslog.LOG_ERR,
         event,
-        error=str(exc),
+        error="Exception details omitted; inspect the event and exception type.",
         exception_type=type(exc).__name__,
-        traceback=trace,
+        traceback="[traceback omitted from collected logs]",
     )
 
 
@@ -329,6 +338,7 @@ class BrokerState:
                 """
             )
             # Migrations: columns added after initial release.
+            self._add_column_if_missing(conn, "router_status", "root_used_pct", "INTEGER")
             self._add_column_if_missing(conn, "router_status", "load_1m", "REAL")
             self._add_column_if_missing(conn, "router_status", "uptime_seconds", "INTEGER")
             self._add_column_if_missing(conn, "router_status", "memory_used_pct", "INTEGER")
@@ -468,6 +478,14 @@ class BrokerState:
             "max_parallel_polls": "",
             "config_backup_limit": "",
             "stats_retention_days": "",
+            'health_memory_warning': "",
+            'health_memory_critical': "",
+            'health_disk_warning': "",
+            'health_disk_critical': "",
+            'health_load_warning': "",
+            'health_load_critical': "",
+            'health_stale_polls': "",
+
         }
         if settings_node is not None:
             for key in settings.keys():
@@ -554,6 +572,51 @@ class BrokerState:
             else:
                 conn.execute("DELETE FROM router_status")
 
+    def health_policy(self):
+        """Live settings; malformed config fails back to known thresholds."""
+        defaults = {'health_memory_warning': (20, 1, 99), 'health_memory_critical': (10, 1, 99), 'health_disk_warning': (85, 1, 100), 'health_disk_critical': (95, 1, 100), 'health_load_warning': (2, 1, 128), 'health_load_critical': (4, 1, 128), 'health_stale_polls': (3, 2, 20)}
+        try:
+            settings = self.load_config().get("settings", {})
+        except Exception:
+            settings = {}
+        values = {}
+        for key, (default, lo, hi) in defaults.items():
+            try:
+                value = int(settings.get(key) or default)
+                values[key] = value if lo <= value <= hi else default
+            except (TypeError, ValueError):
+                values[key] = default
+        for metric, low in (("memory", True), ("disk", False), ("load", False)):
+            warn, crit = "health_" + metric + "_warning", "health_" + metric + "_critical"
+            if not (values[crit] < values[warn] if low else values[warn] < values[crit]):
+                values[warn], values[crit] = defaults[warn][0], defaults[crit][0]
+        return values
+
+    def health_evidence(self, memory_available_pct, root_used_pct, load_1m, policy=None):
+        """Resource checks only; never a claim about all radios or connectivity."""
+        policy = policy or self.health_policy()
+        reasons = []
+        for code, value, warning, critical, low, action in (
+            ("memory_available_pct", memory_available_pct, policy["health_memory_warning"], policy["health_memory_critical"], True,
+             "Inspect memory consumers and trend before restarting anything."),
+            ("root_used_pct", root_used_pct, policy["health_disk_warning"], policy["health_disk_critical"], False,
+             "Inspect filesystem usage; do not delete configuration or backups blindly."),
+            ("load_1m", load_1m, policy["health_load_warning"], policy["health_load_critical"], False,
+             "Inspect processes and sustained load; thresholds are not CPU-count normalized."),
+        ):
+            if value is None:
+                reasons.append({"code": code, "severity": "unknown", "observed": None,
+                                "threshold": None, "action": "Wait for a successful metrics poll."})
+                continue
+            severity = ("critical" if (value < critical if low else value >= critical)
+                        else "warning" if (value < warning if low else value >= warning) else "ok")
+            reasons.append({"code": code, "severity": severity, "observed": value,
+                            "threshold": critical if severity == "critical" else warning,
+                            "comparison": "<" if low else ">=", "action": action})
+        severity = next((level for level in ("critical", "warning", "unknown")
+                         if any(r["severity"] == level for r in reasons)), "ok")
+        return {"severity": severity, "reasons": reasons, "scope": "Resource metrics only"}
+
     def parse_health(self, system_info):
         load_values = system_info.get("load") or []
         load_1m = normalize_openwrt_load(load_values[0]) if load_values else None
@@ -578,19 +641,9 @@ class BrokerState:
             except (TypeError, ValueError, ZeroDivisionError):
                 root_used_pct = None
 
-        health = "Healthy"
-        if (
-            (memory_available_pct is not None and memory_available_pct < 10)
-            or (root_used_pct is not None and root_used_pct >= 95)
-            or (load_1m is not None and load_1m >= 4.0)
-        ):
-            health = "Critical"
-        elif (
-            (memory_available_pct is not None and memory_available_pct < 20)
-            or (root_used_pct is not None and root_used_pct >= 85)
-            or (load_1m is not None and load_1m >= 2.0)
-        ):
-            health = "Warning"
+        evidence = self.health_evidence(memory_available_pct, root_used_pct, load_1m)
+        health = {"ok": "Healthy", "warning": "Warning", "critical": "Critical",
+                  "unknown": "Unknown"}[evidence["severity"]]
 
         parts = [health]
 
@@ -606,6 +659,7 @@ class BrokerState:
 
         return {
             "status_text": " | ".join(parts),
+            "root_used_pct": root_used_pct,
             "load_1m": load_1m,
             "uptime_seconds": system_info.get("uptime"),
             "memory_used_pct": None if memory_available_pct is None else max(0, min(100, 100 - memory_available_pct)),
@@ -1066,6 +1120,7 @@ class BrokerState:
             "version": str(release.get("description") or release.get("version") or ""),
             "hardware_model": str(payload.get("model") or payload.get("system") or payload.get("board_name") or ""),
             "detected_hostname": str(payload.get("hostname") or ""),
+            "root_used_pct": health["root_used_pct"],
             "load_1m": health["load_1m"],
             "uptime_seconds": health["uptime_seconds"],
             "memory_used_pct": health["memory_used_pct"],
@@ -1298,7 +1353,7 @@ class BrokerState:
                 conn.execute(
                     """
                     UPDATE router_status
-                    SET reachable=?, status_text=?, version=?, hardware_model=?, detected_hostname=?, load_1m=?,
+                    SET reachable=?, status_text=?, version=?, hardware_model=?, detected_hostname=?, root_used_pct=?, load_1m=?,
                         uptime_seconds=?, memory_used_pct=?, wifi_clients=?, wifi_clients_by_radio=?, wifi_clients_by_network=?, radio_channels=?, best_signal_dbm=?,
                         worst_signal_dbm=?, signal_histogram=?, rx_bps=?, tx_bps=?, latency_ms=?,
                         last_seen=?, last_error=?, updated_at=?
@@ -1310,6 +1365,7 @@ class BrokerState:
                         item["version"],
                         item["hardware_model"],
                         item["detected_hostname"],
+                        item.get("root_used_pct"),
                         item["load_1m"],
                         item["uptime_seconds"],
                         item["memory_used_pct"],
@@ -1392,195 +1448,23 @@ class BrokerState:
             return ["ubus", "call", "network.wireless", "down"]
         return None
 
-    def apply_roaming_baseline(self, router, settings):
-        address = router["address"]
-        username = router.get("ssh_username") or "root"
-        private_key = self.resolve_private_key(router["ssh_key_ref"], settings)
-
-        if not address:
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": "",
-                "ok": False,
-                "message": "Missing router address.",
-            }
-
-        if not private_key:
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": address,
-                "ok": False,
-                "message": "No usable SSH private key available.",
-            }
-
-        script = r"""
-set -eu
-stamp="$(date +%Y%m%d-%H%M%S)"
-cp /etc/config/wireless "/etc/config/wireless.pre-openwrt-admin-$stamp"
-[ -f /etc/config/usteer ] && cp /etc/config/usteer "/etc/config/usteer.pre-openwrt-admin-$stamp" || true
-
-if ! command -v usteerd >/dev/null 2>&1; then
-  apk update >/tmp/apk-update.log 2>&1
-  apk add usteer >/tmp/apk-add-usteer.log 2>&1
-fi
-
-if ! uci -q get usteer.@usteer[0] >/dev/null 2>&1; then
-  uci add usteer usteer >/dev/null
-fi
-
-# Set channel=auto on every Wi-Fi radio device (works regardless of naming convention).
-for radio in $(uci show wireless | sed -n 's/^wireless\.\([^=]*\)=wifi-device$/\1/p'); do
-    uci set wireless."${radio}".channel='auto'
-done
-
-# Stability-first roaming baseline for AP fleets. Keep passive 802.11k
-# neighbor reports enabled, but avoid FT/BSS-transition/WNM knobs that have
-# caused FT_KEY_CANT_BE_DERIVED and nl80211 key-addition failures on this
-# hardware/hostapd combination.
-for section in $(uci show wireless | sed -n 's/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); do
-    mode=$(uci -q get wireless."${section}".mode || true)
-    if [ "${mode}" = "ap" ]; then
-        uci set wireless."${section}".ieee80211r='0'
-        uci set wireless."${section}".ieee80211k='1'
-        uci set wireless."${section}".ft_over_ds='0'
-        uci set wireless."${section}".bss_transition='0'
-        uci set wireless."${section}".wnm_sleep_mode='0'
-        uci set wireless."${section}".wnm_sleep_mode_no_keys='0'
-        uci set wireless."${section}".proxy_arp='0'
-    fi
-done
-
-# Configure usteer steering parameters.
-uci set usteer.@usteer[0].network='lan'
-uci set usteer.@usteer[0].syslog='1'
-uci set usteer.@usteer[0].local_mode='0'
-uci set usteer.@usteer[0].ipv6='0'
-uci set usteer.@usteer[0].debug_level='2'
-uci set usteer.@usteer[0].assoc_steering='1'
-uci set usteer.@usteer[0].probe_steering='1'
-uci set usteer.@usteer[0].load_balancing_threshold='2'
-uci set usteer.@usteer[0].signal_diff_threshold='8'
-uci set usteer.@usteer[0].band_steering_interval='120000'
-uci set usteer.@usteer[0].band_steering_min_snr='-60'
-uci set usteer.@usteer[0].roam_scan_snr='-70'
-uci set usteer.@usteer[0].roam_scan_tries='3'
-uci set usteer.@usteer[0].roam_scan_interval='10000'
-uci set usteer.@usteer[0].roam_trigger_snr='-75'
-uci set usteer.@usteer[0].roam_trigger_interval='60000'
-uci set usteer.@usteer[0].link_measurement_interval='30000'
-
-# Rebuild usteer SSID list from all active AP interfaces.
-uci -q del usteer.@usteer[0].ssid_list || true
-for section in $(uci show wireless | sed -n 's/^wireless\.\([^=]*\)=wifi-iface$/\1/p'); do
-    mode=$(uci -q get wireless."${section}".mode || true)
-    ssid=$(uci -q get wireless."${section}".ssid || true)
-    if [ "${mode}" = "ap" ] && [ -n "${ssid}" ]; then
-        add_list_output=$(uci add_list usteer.@usteer[0].ssid_list="${ssid}" 2>&1) || {
-            echo "${add_list_output}" >&2
-            exit 1
-        }
-    fi
-done
-
-uci commit wireless
-uci commit usteer
-wifi reload
-/etc/init.d/usteer enable
-/etc/init.d/usteer restart
-sleep 2
-ubus call network.wireless status | grep -q '"up": true'
-pgrep -af usteer >/dev/null 2>&1
-"""
-
-        result = self.run_ssh(
-            address,
-            private_key,
-            ["sh", "-c", script],
-            username=username,
-            strip_output=False,
-        )
-        if result["timed_out"]:
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": address,
-                "ok": False,
-                "message": "Connection timed out",
-            }
-
-        if not result["ok"]:
-            error_text = (result["stderr"] or result["stdout"] or "").strip()
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": address,
-                "ok": False,
-                "message": classify_ssh_error(error_text) if error_text else "Failed to apply roaming baseline.",
-            }
-
-        return {
-            "router_uuid": router["router_uuid"],
-            "address": address,
-            "ok": True,
-            "message": "ok",
-        }
 
     def apply_system_update(self, router, settings):
-        address = router["address"]
-        username = router.get("ssh_username") or "root"
-        private_key = self.resolve_private_key(router["ssh_key_ref"], settings)
-
-        if not address:
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": "",
-                "ok": False,
-                "message": "Missing router address.",
-            }
-
-        if not private_key:
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": address,
-                "ok": False,
-                "message": "No usable SSH private key available.",
-            }
-
-        result = self.run_ssh(
-            address,
-            private_key,
-            ["sh", "-c", "apk update && apk upgrade"],
-            username=username,
-            strip_output=False,
-            timeout_seconds=600,
-        )
-        if result["timed_out"]:
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": address,
-                "ok": False,
-                "message": "System update timed out",
-            }
-
-        if not result["ok"]:
-            error_text = (result["stderr"] or result["stdout"] or "").strip()
-            return {
-                "router_uuid": router["router_uuid"],
-                "address": address,
-                "ok": False,
-                "message": error_text if error_text else "System update failed.",
-            }
-
-        return {
-            "router_uuid": router["router_uuid"],
-            "address": address,
-            "ok": True,
-            "message": "ok",
-        }
+        return {"router_uuid": router.get("router_uuid", ""), "address": router.get("address", ""),
+                "ok": False, "error_code": "unsafe_package_upgrade_removed",
+                "message": "Blanket package upgrades are disabled. Use Packages to inspect firmware and compare package intent; reviewed execution is not enabled."}
 
     def perform_router_action(self, router, settings, action):
-        # apply_roaming_baseline and apply_system_update run their own precondition
-        # checks internally; dispatch to them before the generic guards below.
-        if action == "apply_roaming_baseline":
-            return self.apply_roaming_baseline(router, settings)
+        if action not in ("reboot","radios_on","radios_off","sys_update"):
+            return {"router_uuid":router.get("router_uuid",""),"ok":False,"error_code":"legacy_configuration_removed","message":"Legacy configuration actions were removed. Use Configuration profiles and groups."}
+        from ap_operation import ap_lease
+        try:
+            with ap_lease(router['router_uuid'], root=self._data_dir/'operations'):
+                return self._perform_router_action_unlocked(router,settings,action)
+        except (ValueError, OSError):
+            return {"router_uuid":router.get("router_uuid",""),"ok":False,"message":"AP is busy with another operation; wait for its verified result."}
+
+    def _perform_router_action_unlocked(self, router, settings, action):
         if action == "sys_update":
             return self.apply_system_update(router, settings)
 
@@ -1875,47 +1759,9 @@ pgrep -af usteer >/dev/null 2>&1
         return {"ok": True, "message": "ok"}
 
     def apply_router_config(self, router, settings, config_type, content, current_target_content=None, preserve_target_hostname=False):
-        address = router["address"]
-        username = router.get("ssh_username") or "root"
-        private_key = self.resolve_private_key(router["ssh_key_ref"], settings)
-        spec = self.config_spec(config_type)
-        if not address:
-            return {"ok": False, "message": "Missing router address."}
-        if not private_key:
-            return {"ok": False, "message": "No usable SSH private key available."}
-        if spec is None:
-            return {"ok": False, "message": "Unsupported config type."}
-
-        if config_type == "system" and preserve_target_hostname and current_target_content is not None:
-            content = self.merge_system_hostname(content, current_target_content)
-
-        write_result = self.run_ssh(
-            address,
-            private_key,
-            ["sh", "-c", f"cat > {spec['path']}"],
-            input_text=content,
-            username=username,
-        )
-        if write_result["timed_out"]:
-            return {"ok": False, "message": "Connection timed out"}
-        if not write_result["ok"]:
-            error_text = write_result["stderr"] or write_result["stdout"] or f"ssh exited with code {write_result['returncode']}"
-            return {"ok": False, "message": classify_ssh_error(error_text)}
-
-        for command in spec["apply_commands"]:
-            reload_result = self.run_ssh(address, private_key, command, username=username)
-            if reload_result["timed_out"]:
-                return {"ok": False, "message": f"Timed out during {config_type} reload."}
-            if not reload_result["ok"]:
-                error_text = reload_result["stderr"] or reload_result["stdout"] or f"ssh exited with code {reload_result['returncode']}"
-                return {"ok": False, "message": classify_ssh_error(error_text)}
-
-        verify = self.verify_router_config(router, settings, config_type, content)
-        if not verify["ok"]:
-            return verify
-
-        self.store_config_snapshot(router["router_uuid"], config_type, content, now_iso())
-        return {"ok": True, "message": "ok"}
+        # Retired: whole-file cloning is replaced by explicit profile ownership.
+        return {"status":"error","error_code":"legacy_configuration_removed",
+                "message":"Use Configuration profiles, groups and a reviewed native apply.","results":[]}
 
     def run_router_action(self, action, router_uuids):
         config = self.load_config()
@@ -1977,201 +1823,24 @@ pgrep -af usteer >/dev/null 2>&1
         return settings, routers, results
 
     def sync_configs_by_type(self, router_uuids, config_type):
-        settings, routers, fetched = self.fetch_all_configs(config_type)
-        selected = [routers[router_uuid] for router_uuid in router_uuids if router_uuid in routers]
-        if not selected:
-            log_event(syslog.LOG_WARNING, "broker.config_sync.no_match", config_type=config_type, requested=len(router_uuids))
-            return {"status": "error", "message": "No matching routers selected.", "results": []}
-
-        results = []
-        for router in selected:
-            source_uuid = (router.get(self.config_field_name(config_type)) or "").strip()
-            address = router.get("address") or ""
-            if source_uuid == "":
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": True, "changed": False, "message": f"No {config_type} sync source configured."})
-                continue
-            if source_uuid == router["router_uuid"]:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Router cannot sync from itself."})
-                continue
-            if source_uuid not in routers:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Sync source router not found."})
-                continue
-
-            source_router = routers[source_uuid]
-            target_fetch = fetched.get(router["router_uuid"], {"ok": False, "message": "Config unavailable."})
-            source_fetch = fetched.get(source_uuid, {"ok": False, "message": "Config unavailable."})
-            if not target_fetch.get("ok"):
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Could not fetch target config: " + target_fetch.get("message", "error")})
-                continue
-            if not source_fetch.get("ok"):
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Could not fetch source config: " + source_fetch.get("message", "error")})
-                continue
-
-            target_status = self.status_row(router["router_uuid"]) or {}
-            source_status = self.status_row(source_uuid) or {}
-            target_model = (target_status.get("hardware_model") or "").strip()
-            source_model = (source_status.get("hardware_model") or "").strip()
-            if target_model and source_model and target_model != source_model:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Sync source model does not match target."})
-                continue
-
-            if target_fetch["content_hash"] == source_fetch["content_hash"]:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": True, "changed": False, "message": "Already in sync."})
-                continue
-
-            apply_result = self.apply_router_config(
-                router,
-                settings,
-                config_type,
-                source_fetch["content"],
-                current_target_content=target_fetch["content"],
-                preserve_target_hostname=(config_type == "system"),
-            )
-            if apply_result["ok"]:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": True, "changed": True, "message": "Synced from " + (source_router.get("hostname") or source_router.get("address") or "source router") + "."})
-                continue
-
-            rollback_result = self.apply_router_config(router, settings, config_type, target_fetch["content"])
-            if rollback_result["ok"]:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Sync failed and previous config was restored: " + apply_result["message"]})
-            else:
-                results.append({"router_uuid": router["router_uuid"], "address": address, "config_type": config_type, "ok": False, "changed": False, "message": "Sync failed and rollback also failed: " + apply_result["message"] + " / " + rollback_result["message"]})
-
-        response = {
-            "status": "ok",
-            "action": f"sync_{config_type}",
-            "requested": len(router_uuids),
-            "matched": len(selected),
-            "successful": sum(1 for item in results if item["ok"]),
-            "failed": sum(1 for item in results if not item["ok"]),
-            "changed": sum(1 for item in results if item.get("changed")),
-            "results": sorted(results, key=lambda item: item.get("address", "")),
-        }
-        log_event(
-            syslog.LOG_INFO,
-            "broker.config_sync.summary",
-            config_type=config_type,
-            requested=len(router_uuids),
-            matched=len(selected),
-            successful=response["successful"],
-            failed=response["failed"],
-            changed=response["changed"],
-        )
-        for item in response["results"]:
-            log_priority = syslog.LOG_INFO if item.get("ok") else syslog.LOG_WARNING
-            log_event(
-                log_priority,
-                "broker.config_sync.result",
-                config_type=config_type,
-                router_uuid=item.get("router_uuid"),
-                address=item.get("address"),
-                ok=item.get("ok"),
-                changed=item.get("changed"),
-                message=item.get("message"),
-            )
-        return response
+        # Retired: whole-file cloning is replaced by explicit profile ownership.
+        return {"status":"error","error_code":"legacy_configuration_removed",
+                "message":"Use Configuration profiles, groups and a reviewed native apply.","results":[]}
 
     def restore_config_backup(self, router_uuid, config_type, content_hash):
-        settings, routers = self.router_map()
-        router = routers.get(router_uuid)
-        if router is None:
-            log_event(syslog.LOG_WARNING, "broker.config_restore.failure", router_uuid=router_uuid, config_type=config_type, reason="router_not_found")
-            return {"status": "error", "message": "Router not found."}
-
-        backup_content = self.config_backup_content(router_uuid, config_type, content_hash)
-        if backup_content is None:
-            log_event(syslog.LOG_WARNING, "broker.config_restore.failure", router_uuid=router_uuid, config_type=config_type, reason="backup_not_found", content_hash=content_hash)
-            return {"status": "error", "message": "Backup not found."}
-
-        current_fetch = self.fetch_router_config(router, settings, config_type)
-        if not current_fetch.get("ok"):
-            log_event(syslog.LOG_WARNING, "broker.config_restore.failure", router_uuid=router_uuid, config_type=config_type, reason="current_fetch_failed", message=current_fetch.get("message", "error"))
-            return {"status": "error", "message": "Could not fetch current config: " + current_fetch.get("message", "error")}
-
-        if current_fetch["content_hash"] == content_hash:
-            log_event(syslog.LOG_INFO, "broker.config_restore.noop", router_uuid=router_uuid, config_type=config_type, content_hash=content_hash)
-            return {"status": "ok", "message": "Router already has this config.", "restored": False}
-
-        apply_result = self.apply_router_config(router, settings, config_type, backup_content)
-        if apply_result["ok"]:
-            log_event(syslog.LOG_INFO, "broker.config_restore.success", router_uuid=router_uuid, config_type=config_type, content_hash=content_hash)
-            return {"status": "ok", "message": "Backup restored.", "restored": True}
-
-        rollback_result = self.apply_router_config(router, settings, config_type, current_fetch["content"])
-        if rollback_result["ok"]:
-            log_event(syslog.LOG_WARNING, "broker.config_restore.rollback", router_uuid=router_uuid, config_type=config_type, content_hash=content_hash, message=apply_result["message"])
-            return {"status": "error", "message": "Restore failed and previous config was restored: " + apply_result["message"]}
-
-        log_event(syslog.LOG_ERR, "broker.config_restore.rollback_failed", router_uuid=router_uuid, config_type=config_type, content_hash=content_hash, apply_message=apply_result["message"], rollback_message=rollback_result["message"])
-        return {"status": "error", "message": "Restore failed and rollback also failed: " + apply_result["message"] + " / " + rollback_result["message"]}
+        # Retired: whole-file cloning is replaced by explicit profile ownership.
+        return {"status":"error","error_code":"legacy_configuration_removed",
+                "message":"Use Configuration profiles, groups and a reviewed native apply.","results":[]}
 
     def sync_all_configs(self, router_uuids, progress_callback=None):
-        all_results = []
-        changed = 0
-        successful = 0
-        failed = 0
-        # matched is the number of requested UUIDs that exist in the current config.
-        # All config types operate on the same router set so the value is the same
-        # across calls; capture it from the first successful result.
-        matched = None
-        for config_type in CONFIG_TYPES:
-            result = self.sync_configs_by_type(router_uuids, config_type)
-            if result.get("status") != "ok":
-                return result
-            if matched is None:
-                matched = result.get("matched", len(router_uuids))
-            all_results.extend(result["results"])
-            changed += result.get("changed", 0)
-            successful += result.get("successful", 0)
-            failed += result.get("failed", 0)
-            if progress_callback is not None:
-                progress_callback(config_type, result, list(all_results))
-
-        matched = matched if matched is not None else len(router_uuids)
-        response = {
-            "status": "ok",
-            "action": "sync_configs",
-            "requested": len(router_uuids),
-            "matched": matched,
-            "successful": successful,
-            "failed": failed,
-            "changed": changed,
-            "results": sorted(all_results, key=lambda item: (item.get("address", ""), item.get("config_type", ""))),
-        }
-        log_event(
-            syslog.LOG_INFO,
-            "broker.config_sync.all_summary",
-            requested=len(router_uuids),
-            matched=matched,
-            successful=successful,
-            failed=failed,
-            changed=changed,
-        )
-        return response
+        # Retired: whole-file cloning is replaced by explicit profile ownership.
+        return {"status":"error","error_code":"legacy_configuration_removed",
+                "message":"Use Configuration profiles, groups and a reviewed native apply.","results":[]}
 
     def start_config_sync_job(self, router_uuids):
-        with self.lock:
-            self.job_counter += 1
-            job_id = f"sync-{int(time.time())}-{self.job_counter}"
-            self.jobs[job_id] = {
-                "job_id": job_id,
-                "type": "config_sync",
-                "status": "running",
-                "requested": len(router_uuids),
-                "completed_types": 0,
-                "total_types": len(CONFIG_TYPES),
-                "successful": 0,
-                "failed": 0,
-                "changed": 0,
-                "results": [],
-                "message": "Starting config sync.",
-                "started_at": now_iso(),
-                "finished_at": None,
-            }
-
-        thread = threading.Thread(target=self._config_sync_job_worker, args=(job_id, router_uuids), daemon=True)
-        thread.start()
-        return self.job_status(job_id)
+        # Retired: whole-file cloning is replaced by explicit profile ownership.
+        return {"status":"error","error_code":"legacy_configuration_removed",
+                "message":"Use Configuration profiles, groups and a reviewed native apply.","results":[]}
 
     def _config_sync_job_worker(self, job_id, router_uuids):
         def progress(config_type, partial_result, all_results):
@@ -2264,7 +1933,7 @@ pgrep -af usteer >/dev/null 2>&1
             rows = conn.execute(
                 """
                 SELECT router_status.router_uuid, router_status.address, router_status.configured_hostname, router_status.description, router_status.ssh_key_ref,
-                       router_status.reachable, router_status.status_text, router_status.version, router_status.hardware_model, router_status.detected_hostname, router_status.load_1m,
+                       router_status.root_used_pct, router_status.reachable, router_status.status_text, router_status.version, router_status.hardware_model, router_status.detected_hostname, router_status.load_1m,
                        router_status.uptime_seconds, router_status.memory_used_pct, router_status.wifi_clients, router_status.wifi_clients_by_radio, router_status.wifi_clients_by_network, router_status.radio_channels, router_status.best_signal_dbm,
                        router_status.worst_signal_dbm, router_status.signal_histogram, router_status.rx_bps, router_status.tx_bps, router_status.latency_ms,
                        router_status.last_seen, router_status.last_error, router_status.updated_at,
@@ -2292,7 +1961,29 @@ pgrep -af usteer >/dev/null 2>&1
                 ORDER BY router_status.address COLLATE NOCASE
                 """
             ).fetchall()
-        return [dict(row) for row in rows]
+        result = []
+        policy = self.health_policy()
+        for row in rows:
+            item = dict(row)
+            memory_used = item.get("memory_used_pct")
+            evidence = self.health_evidence(
+                None if memory_used is None else 100 - memory_used,
+                item.get("root_used_pct"), item.get("load_1m"), policy=policy)
+            timestamp = parse_iso_datetime(item.get("updated_at"))
+            age = None if timestamp is None else (datetime.now(timezone.utc) - timestamp).total_seconds()
+            evidence.update({"observed_at": item.get("updated_at"),
+                             "age_seconds": age, "stale_after_seconds": max(60, self._poll_interval * policy["health_stale_polls"])})
+            if age is None or age < 0 or age > evidence["stale_after_seconds"]:
+                evidence["severity"] = "unknown"
+                evidence["state"] = "stale"
+            elif not item.get("reachable"):
+                evidence["severity"] = "unknown"
+                evidence["state"] = "unreachable"
+            else:
+                evidence["state"] = "current"
+            item["health"] = evidence
+            result.append(item)
+        return result
 
     def client_rows(self):
         with self._db_context() as conn:
@@ -2420,10 +2111,15 @@ class BrokerHandler(BaseHTTPRequestHandler):
             content_length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             content_length = 0
+        if content_length < 0 or content_length > 1048576:
+            self._send(413, {"status":"error","message":"Request body exceeds the safety limit."})
+            return None
         raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
         try:
-            return json.loads(raw_body.decode("utf-8") or "{}")
-        except (UnicodeDecodeError, json.JSONDecodeError):
+            value=json.loads(raw_body.decode("utf-8") or "{}")
+            if not isinstance(value,dict):raise ValueError('object required')
+            return value
+        except (UnicodeDecodeError, ValueError):
             self._send(400, {"status": "error", "message": "Invalid JSON payload"})
             return None
 
@@ -2469,7 +2165,18 @@ class BrokerHandler(BaseHTTPRequestHandler):
         if payload is None:
             return
 
-        if parsed.path == "/v1/router-actions":
+        if parsed.path == "/v1/policy":
+            from ap_policy import Manager, PolicyError
+            try:
+                action=payload.get('action');data=payload.get('data',{})
+                if not isinstance(action,str):raise PolicyError('Configuration action required.')
+                result=Manager().dispatch(action,data)
+            except PolicyError as exc:
+                result={"status":"error","message":str(exc)}
+            except Exception:
+                result={"status":"error","message":"Configuration request failed safely. Inspect connectivity, capabilities and retained job status; no success was assumed."}
+            self._send(200,result)
+        elif parsed.path == "/v1/router-actions":
             action = str(payload.get("action") or "").strip()
             routers = payload.get("routers") or []
             if not isinstance(routers, list):

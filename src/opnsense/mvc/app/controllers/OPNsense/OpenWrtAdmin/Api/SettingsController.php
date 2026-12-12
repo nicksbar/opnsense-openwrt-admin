@@ -9,6 +9,7 @@
 namespace OPNsense\OpenWrtAdmin\Api;
 
 use OPNsense\Base\ApiMutableModelControllerBase;
+use OPNsense\Core\Backend;
 use OPNsense\OpenWrtAdmin\BrokerClient;
 use OPNsense\OpenWrtAdmin\DhcpHelper;
 use OPNsense\OpenWrtAdmin\Logger;
@@ -18,28 +19,6 @@ class SettingsController extends ApiMutableModelControllerBase
 {
     protected static $internalModelName = 'openwrtadmin';
     protected static $internalModelClass = 'OPNsense\OpenWrtAdmin\OpenWrtAdmin';
-    private const CONFIG_SOURCES = [
-        'wifi' => [
-            'field' => 'sync_wifi_config_from',
-            'hash' => 'wifi_content_hash',
-        ],
-        'system' => [
-            'field' => 'sync_system_config_from',
-            'hash' => 'system_content_hash',
-        ],
-        'firewall' => [
-            'field' => 'sync_firewall_config_from',
-            'hash' => 'firewall_content_hash',
-        ],
-        'dhcp' => [
-            'field' => 'sync_dhcp_config_from',
-            'hash' => 'dhcp_content_hash',
-        ],
-        'rpcd' => [
-            'field' => 'sync_rpcd_config_from',
-            'hash' => 'rpcd_content_hash',
-        ],
-    ];
     private function formatGridStatus(?string $status): string
     {
         $status = trim((string)$status);
@@ -76,44 +55,14 @@ class SettingsController extends ApiMutableModelControllerBase
         return $hardware === '' ? 'Unknown' : $hardware;
     }
 
-    private function configSourceMeta(array $row, array $rowsByUuid, ?array $runtimeRow, array $runtimeRowsByUuid): array
-    {
-        $parts = [];
-        $allInSync = true;
-        $hasSource = false;
-
-        foreach (self::CONFIG_SOURCES as $prefix => $meta) {
-            $sourceUuid = trim((string)($row[$meta['field']] ?? ''));
-            if ($sourceUuid === '' || empty($rowsByUuid[$sourceUuid])) {
-                continue;
-            }
-
-            $hasSource = true;
-            $source = $rowsByUuid[$sourceUuid];
-            $hostname = trim((string)($source['hostname'] ?? ''));
-            $address = trim((string)($source['address'] ?? ''));
-            $sourceLabel = $hostname !== '' ? $hostname : $address;
-            if ($sourceLabel !== '') {
-                $parts[] = sprintf('%s: %s', $prefix, $sourceLabel);
-            }
-
-            $sourceRuntime = $runtimeRowsByUuid[$sourceUuid] ?? null;
-            $targetHash = trim((string)($runtimeRow[$meta['hash']] ?? ''));
-            $sourceHash = trim((string)($sourceRuntime[$meta['hash']] ?? ''));
-            if ($targetHash === '' || $sourceHash === '' || $targetHash !== $sourceHash) {
-                $allInSync = false;
-            }
-        }
-
-        return [
-            'label' => implode(' | ', $parts),
-            'in_sync' => $hasSource && $allInSync,
-        ];
-    }
-
     public function searchRouterAction()
     {
         $result = $this->searchBase('routers.router', null, 'address');
+        $groups=[];
+        try {
+            $catalog=(new BrokerClient())->policy('catalog')['body'] ?? [];
+            foreach (($catalog['inventory'] ?? []) as $ap) { $groups[$ap['router_uuid']]=$ap['group']['name'] ?? ''; }
+        } catch (\Throwable $error) { /* Inventory still loads while a broker restarts. */ }
         $runtimeRowsByUuid = [];
         $runtimeRowsByAddress = [];
         $rowsByUuid = [];
@@ -162,11 +111,8 @@ class SettingsController extends ApiMutableModelControllerBase
                     $row['hardware'] = $this->formatGridHardware($runtimeRow['hardware_model'] ?? $row['hardware'] ?? '');
                 }
 
-                $configSource = $this->configSourceMeta($row, $rowsByUuid, $runtimeRow, $runtimeRowsByUuid);
-                $row['sync_status'] = $configSource['in_sync'] && $configSource['label'] !== ''
-                    ? '✓ ' . $configSource['label']
-                    : $configSource['label'];
-                $row['sync_in_sync'] = $configSource['in_sync'] ? '1' : '0';
+                $row['policy_group']=$groups[$uuid] ?? '';
+                unset($row['sync_status'],$row['sync_in_sync']);
             }
             unset($row);
         }
@@ -179,6 +125,35 @@ class SettingsController extends ApiMutableModelControllerBase
         return $this->getBase('router', 'routers.router', $uuid);
     }
 
+    private function reconcileLogging(array $result): array
+    {
+        if (($result['result'] ?? null) === 'saved' || ($result['result'] ?? null) === 'deleted') {
+            try {
+                $reply = json_decode((string)(new Backend())->configdRun('openwrtadmin logging-reconcile'), true);
+                $result['logging_reconcile'] = ($reply['status'] ?? null) === 'ok' ? 'ok' : 'needs_attention';
+            } catch (\Throwable $error) {
+                $result['logging_reconcile'] = 'needs_attention';
+            }
+        }
+        return $result;
+    }
+
+    private function loggingEditGuard(string $uuid): ?array
+    {
+        try {
+            $reply=json_decode((string)(new Backend())->configdRun('openwrtadmin logging-guard'),true);
+            if (($reply['status'] ?? null) !== 'ok') {
+                return ['result'=>'failed','message'=>'Logging status unavailable. Restore backend access before editing AP inventory.'];
+            }
+            if (in_array($uuid,$reply['managed'] ?? [],true)) {
+                return ['result'=>'failed','message'=>'Restore this AP logging destination before editing or removing the AP.'];
+            }
+        } catch (\Throwable $error) {
+            return ['result'=>'failed','message'=>'Logging status unavailable. Check backend installation.'];
+        }
+        return null;
+    }
+
     public function addRouterAction()
     {
         $result = $this->addBase('router', 'routers.router');
@@ -186,27 +161,50 @@ class SettingsController extends ApiMutableModelControllerBase
             'result' => $result['result'] ?? null,
             'uuid' => $result['uuid'] ?? null,
         ]);
-        return $result;
+        return $this->reconcileLogging($result);
+    }
+
+    private function policyInventoryGuard(string $uuid, string $operation): ?array
+    {
+        try {
+            $reply=(new BrokerClient())->policy('inventory_guard',['router_uuid'=>$uuid,'operation'=>$operation])['body'] ?? [];
+            if (($reply['status'] ?? null)!=='ok') { return ['result'=>'failed','message'=>$reply['message'] ?? 'Configuration guard unavailable.']; }
+        } catch (\Throwable $error) { return ['result'=>'failed','message'=>'Configuration guard unavailable.']; }
+        return null;
     }
 
     public function setRouterAction($uuid)
     {
-        $result = $this->setBase('router', 'routers.router', $uuid);
-        Logger::info('ui.router.save', [
-            'uuid' => (string)$uuid,
-            'result' => $result['result'] ?? null,
-        ]);
-        return $result;
+        if ($this->request->isPost()) {
+            $posted=$this->request->getPost('router');
+            $node=$this->getModel()->getNodeByReference('routers.router.' . $uuid);
+            $identityChanged=false;
+            if (is_array($posted) && $node!==null) {
+                foreach (['address','ssh_username','ssh_key_ref'] as $field) {
+                    if (array_key_exists($field,$posted) && (string)$posted[$field] !== (string)$node->$field) { $identityChanged=true; }
+                }
+            }
+            if ($identityChanged) {
+                if (($blocked=$this->policyInventoryGuard((string)$uuid,'edit'))!==null) { return $blocked; }
+                if (($blocked=$this->loggingEditGuard((string)$uuid))!==null) { return $blocked; }
+            }
+        }
+        $result=$this->setBase('router','routers.router',$uuid);
+        return $this->reconcileLogging($result);
     }
 
     public function delRouterAction($uuid)
     {
+        if ($this->request->isPost()) {
+            if (($blocked=$this->policyInventoryGuard((string)$uuid,'delete'))!==null) { return $blocked; }
+            if (($blocked=$this->loggingEditGuard((string)$uuid))!==null) { return $blocked; }
+        }
         $result = $this->delBase('routers.router', $uuid);
         Logger::info('ui.router.delete', [
             'uuid' => (string)$uuid,
             'result' => $result['result'] ?? null,
         ]);
-        return $result;
+        return $this->reconcileLogging($result);
     }
 
     public function getSshPublicKeyAction()

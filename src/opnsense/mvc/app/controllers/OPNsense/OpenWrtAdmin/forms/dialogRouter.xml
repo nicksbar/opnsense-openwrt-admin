@@ -42,60 +42,6 @@
         </grid_view>
     </field>
     <field>
-        <id>router.sync_wifi_config_from</id>
-        <label>Sync Wi-Fi config from</label>
-        <type>dropdown</type>
-        <help>Select another router of the same hardware model to use as the Wi-Fi config source. When synced, this router's /etc/config/wireless will be overwritten with the source's content.</help>
-        <grid_view>
-            <visible>false</visible>
-        </grid_view>
-    </field>
-    <field>
-        <id>router.sync_system_config_from</id>
-        <label>Sync system config from</label>
-        <type>dropdown</type>
-        <help>Select another router of the same hardware model to use as the system config source. When synced, /etc/config/system will be overwritten from the source — except the hostname, which is always preserved from this router.</help>
-        <grid_view>
-            <visible>false</visible>
-        </grid_view>
-    </field>
-    <field>
-        <id>router.sync_firewall_config_from</id>
-        <label>Sync firewall config from</label>
-        <type>dropdown</type>
-        <help>Select another router of the same hardware model to use as the firewall config source. When synced, /etc/config/firewall will be overwritten with the source's content.</help>
-        <grid_view>
-            <visible>false</visible>
-        </grid_view>
-    </field>
-    <field>
-        <id>router.sync_dhcp_config_from</id>
-        <label>Sync DHCP config from</label>
-        <type>dropdown</type>
-        <help>Select another router of the same hardware model to use as the DHCP config source. When synced, /etc/config/dhcp (dnsmasq settings) will be overwritten with the source's content.</help>
-        <grid_view>
-            <visible>false</visible>
-        </grid_view>
-    </field>
-    <field>
-        <id>router.sync_rpcd_config_from</id>
-        <label>Sync authentication config from (rpcd)</label>
-        <type>dropdown</type>
-        <help>Select another router of the same hardware model to use as the rpcd config source. rpcd controls LuCI and ubus access control (users, roles, permissions). When synced, /etc/config/rpcd will be overwritten with the source's content.</help>
-        <grid_view>
-            <visible>false</visible>
-        </grid_view>
-    </field>
-    <field>
-        <id>router.sync_status</id>
-        <label>Config Source</label>
-        <type>text</type>
-        <help>The configured config sync source(s) and whether this router's configs currently match the source.</help>
-        <grid_view>
-            <width>16em</width>
-        </grid_view>
-    </field>
-    <field>
         <id>router.status</id>
         <label>Status</label>
         <type>text</type>
