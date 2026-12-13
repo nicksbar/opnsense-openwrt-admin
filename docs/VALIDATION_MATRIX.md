@@ -24,21 +24,26 @@ templates. The dashboard contains generated Volt JSON and requires native
 rendering; raw syntax checks do not validate translations, framework behavior,
 API contracts or visual layout.
 
-## GitHub-hosted CI
+## Hosted CI and change scope
 
-`.github/workflows/offline-tests.yml` runs on `ubuntu-latest` for pushes, pull
-requests and manual dispatch. A disposable Node 22 Debian container installs
-Python, PHP, Bash and Git, then runs offline fixtures, all PHP source lint and
-fleet JavaScript syntax. Checkout is SHA-pinned, repository permissions are
-read-only and Git credentials are not persisted. No secrets, live-device access,
-deployment or self-hosted runner are required. PHP lint failures fail the job.
-The job trusts only its exact mounted checkout for Git ownership checks; the
-checkout action's temporary safe-directory configuration is not assumed to
-persist into later container shell steps.
+Both hosts use one stable `offline` check for main pushes, PRs and manual dispatch.
+Feature branch pushes do not run a duplicate suite beside their PR. Tag pushes are
+handled exclusively by the release workflow. SHA-pinned checkout fetches history;
+credentials are not persisted. GitHub uses a disposable hosted Linux runner;
+Gitea uses its configured self-hosted Linux runner with the same Node 22 container.
 
-The existing `.gitea/workflows/offline-tests.yml` uses self-hosted Linux labels
-and the same offline check commands. Runner assignment is installation-specific.
-A configured workflow is not evidence of a successful hosted run.
+The conservative classifier skips runtime tests only when **every** changed path
+is recognized documentation (root guidance, Markdown/images in docs or repository
+skills). Those changes still receive diff checks. Code, tests, versions, workflows,
+unknown paths, unavailable history, empty diffs and manual runs take the full path.
+We intentionally do not try to isolate Python/PHP suites: shared security boundaries
+and templates make that unsafe without a reliable dependency graph.
+
+`scripts/check.sh` is the shared full entry point: Python tests, shell syntax,
+PHP lint and fixtures, JavaScript syntax and classifier tests, once each. Release
+builds always run it regardless of changed paths, then verify tag/version/main
+ancestry and build the Git-free artifact. See [releasing](RELEASING.md). Native,
+browser and package acceptance remain separate; CI does not deploy or contact APs.
 
 ## Native OPNsense acceptance
 
@@ -114,3 +119,7 @@ database even under a permissive umask; reject linked database files. SQLite
 sidecars inherit the database's restrictive modes. A source-deployed installation
 is not a package-managed installation: `pkg which` and plugin-framework availability
 must be checked before claiming package install/upgrade/removal acceptance.
+
+For actual release-consumer acceptance (published download, real CLI and no-op),
+use [the release delivery checklist](RELEASING.md#verify-the-delivered-artifact-not-a-substitute).
+Do not substitute a locally built bundle or native framework fixture for that path.

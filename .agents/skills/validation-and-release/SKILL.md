@@ -8,8 +8,8 @@ description: Use when validating OpenWrt Admin changes or preparing an authorize
 1. Read AGENTS.md, docs/DEPLOYMENT.md, docs/VALIDATION_MATRIX.md and
    [boundary acceptance](../../../docs/NATIVE_ACCEPTANCE.md). Fetch Gitea,
    inspect worktree state and pin the reviewed commit. Do not overwrite local work.
-2. Run relevant offline regression checks (bash scripts/check.sh and
-   python3 scripts/check_ui_scripts.py). Docs-only changes need link/diff checks,
+2. Run relevant offline regression checks (`bash scripts/check.sh`, which includes
+   UI syntax and PHP lint/fixtures). Docs-only changes need link/diff checks,
    not invented runtime evidence. Keep CI synthetic and credential-free.
 3. Observe hosted CI for that exact commit. A queued run or job acceptance is not
    success. Native OPNsense tests use isolated fixtures and matching installed
@@ -45,3 +45,34 @@ login. Keep package installation/lifecycle evidence separate from source rollout
 
 When reporting, identify the exact tested source and distinguish total tests,
 skips and failures. Later commits do not inherit hosted CI success automatically.
+
+## Local source installation
+
+Use `sh scripts/install.sh` to preview and `--apply` for an authorized interactive
+installation on OPNsense. Test first-install, upgrade, no-op, busy refusal and
+rollback with synthetic roots/services before native acceptance. Do not run it on
+a live firewall just to validate docs. Keep historical rollout recipes in the
+engineering reference; user instructions should explain the current path once.
+
+## Versioned distribution
+
+Read docs/RELEASING.md. VERSION must match the vSemVer tag on reviewed main.
+Use the same release builder on both hosts; never mirror private ancestry or
+retag an existing version. Test extraction, manifest/provenance, tamper rejection,
+Git-free preview and shared installer rollback before proposing a release.
+Creating tags/releases needs approval; fixture tags belong only in temporary repos.
+CI skips runtime suites only for known docs-only changes and always runs full
+checks for release tags. Queued assets or workflow configuration are not publication
+proof. Verify actual downloadable assets/checksum after an authorized release.
+
+For delivered-artifact acceptance, follow the checklist in docs/RELEASING.md:
+download/verify the published assets and execute the archive's real CLI, including
+a repeat no-op check. A local rebuild or direct install() call is not equivalent.
+Use the approved browser hostname/session before diagnosing a certificate blocker;
+read menu routes, check actual rendered data and restore temporary UI filters.
+Do not weaken TLS or infer write/ACL acceptance from read-only page rendering.
+
+Before approved public promotion, review the public history/metadata as well as
+the tree. Compare exact release trees across hosts; later main/docs commits must
+not silently reuse an already published version. Do not assume another host's
+job token, release event or upload has been proven by a Gitea success.

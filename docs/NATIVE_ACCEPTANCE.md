@@ -22,7 +22,6 @@ From a clean checkout, run:
 
 ```sh
 bash scripts/check.sh
-python3 scripts/check_ui_scripts.py
 ```
 
 PHP fixtures are optional in a local run when PHP is absent; that skip is not a
@@ -40,9 +39,6 @@ docker run --rm \
       python3 python3-jinja2 php-cli php-xml bash git ca-certificates openssh-client
     git config --global --add safe.directory /workspace
     bash scripts/check.sh
-    find src -type f -name "*.php" -print0 | xargs -0 -r -n 1 php -l
-    php -l tests/native_boundary_acceptance.php
-    python3 scripts/check_ui_scripts.py
   '
 ```
 

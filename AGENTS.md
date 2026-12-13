@@ -48,7 +48,7 @@
 - Keep changes focused; follow existing helpers, formatting and API contracts.
 - Add regression tests for fixed or introduced behavior. Surface errors rather
   than returning success-shaped fallbacks.
-- Use `bash scripts/check.sh` and `python3 scripts/check_ui_scripts.py` for
+- Use `bash scripts/check.sh` (includes UI syntax and PHP lint/fixtures) for
   relevant offline changes. PHP changes also require fixtures and source lint.
   Documentation-only changes need no runtime tests.
 - Use synthetic fixtures, temporary databases and mocked SSH/services. Never
@@ -91,3 +91,26 @@ See [development](docs/DEVELOPMENT.md), [validation](docs/VALIDATION_MATRIX.md),
 - Distinguish implementation, synthetic tests, native framework tests, real HTTP
   authorization, disposable-target trust acceptance and package lifecycle tests.
   Document pending gates; a PR merge or source deployment cannot close them.
+
+## Human-facing documentation
+
+- Describe the current workflow first. Put obsolete migrations and implementation
+  chronology in the engineering reference, not the install quick start.
+- Keep concise steps, defaults and actionable errors; link detailed security and
+  acceptance evidence instead of repeating it in every section.
+- The release installer is `sh install.sh` (preview) or `--apply`; it needs no Git.
+  Developer checkouts retain `sh scripts/install.sh` and `--apply`
+  (interactive installation). Reuse release path validation and backup helpers.
+  Never trade locks, private backups, explicit trust or failure reporting for brevity.
+- A source installer is not a community package. Keep package acceptance distinct.
+
+## Versioned releases and CI
+
+- Follow docs/RELEASING.md: VERSION and vSemVer tags must match on both hosts;
+  tag only reviewed main commits, never invent automatic version bumps.
+- Tagging/publishing requires explicit approval. A workflow change does not authorize
+  creating a release, pushing tags or syncing private Gitea history to GitHub.
+- Reuse scripts/distribution.py and install.py; do not add a separate installer.
+  Release consumers must not need Git, builds or dependency auto-installation.
+- Docs-only CI may skip runtime tests; unknown/shared/security/workflow changes run
+  the full offline suite. Releases always run full checks. Keep the stable check.

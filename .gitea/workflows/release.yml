@@ -1,0 +1,56 @@
+name: Versioned release
+on:
+  push:
+    tags: ['v*']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing version tag on main (e.g. v0.1.0)'
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: [self-hosted, linux]
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    container:
+      image: node:22-bookworm
+    steps:
+      - name: Checkout exact release tag
+        uses: https://github.com/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Trust only this mounted checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install tools in disposable build container
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends python3 python3-jinja2 php-cli php-xml bash git ca-certificates
+      - name: Validate tag, VERSION and main ancestry
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+        run: |
+          PYTHONPATH=scripts python3 -c 'import os, distribution; from pathlib import Path; distribution.verify_tag(Path.cwd(), os.environ["RELEASE_TAG"])'
+      - name: Full offline validation (never skipped for releases)
+        run: bash scripts/check.sh
+      - name: Build and verify Git-free distribution
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+        run: python3 scripts/distribution.py "$RELEASE_TAG" --output /tmp/owa-dist
+      - name: Publish immutable assets (safe to retry)
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+          RELEASE_TOKEN: ${{ gitea.token }}
+          RELEASE_API: ${{ gitea.server_url }}/api/v1
+          RELEASE_REPO: ${{ github.repository }}
+        run: python3 scripts/publish_release.py gitea "$RELEASE_TAG" /tmp/owa-dist

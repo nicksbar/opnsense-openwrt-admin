@@ -47,6 +47,9 @@ admission; no acceptance or certification is implied.
   Full/basic wpad conflicts and firmware/core-package changes are surfaced.
   **This is planning, not an install/remove or firmware flashing service.**
 
+See [health and memory interpretation](docs/OBSERVABILITY.md) for current metric
+semantics and what Stats does—and does not—retain.
+
 ### Diagnose and retain evidence
 
 - **Fleet diagnostic jobs:** bounded background read-only collection with durable
@@ -72,10 +75,7 @@ Details: [configuration](docs/CONFIGURATION_PROFILES.md) ·
 
 ## Screenshots
 
-Real rendered UI captures with device rows, identifiers and the firewall account/
-host shell obscured **before capture** using solid masks, not reversible blur.
-Masks intentionally hide some non-identifying values too. These images show the
-installed UI, not proof that every current source change is deployed.
+Screenshots of the installed UI with identifying details masked.
 
 ### Inventory and centralized logging
 
@@ -118,8 +118,7 @@ The broker polls devices (default every 60 seconds) and keeps local state in
 `/var/db/openwrt-admin/state.sqlite`. Policy and fleet evidence have separate
 private storage; not all operational state is included in config.xml backups.
 Management payloads use private one-time request files; only a random request
-identifier enters configd arguments/logs. Root-owned Unix sockets replace the
-old TCP listener, with no HTTP fallback. Native rc.d controls the worker lifecycle.
+identifier enters configd arguments/logs. Management stays on root-private Unix sockets; there is no TCP listener. Native rc.d controls the worker lifecycle.
 Worker, logging and policy consumers read a private, versioned template-generated
 snapshot rather than the full firewall configuration. The fixed generator uses
 native OPNsense Config/Template modules, private staging and atomic publication.
@@ -133,19 +132,21 @@ configd integration, and an SSH key authorized on managed devices. On OpenWrt it
 also depends on available hostapd/driver capabilities. Optional components are
 not silently installed. Discover device capabilities before assigning intent.
 
-This is not a one-command community-package installation. Read
-[deployment and rollback](docs/DEPLOYMENT.md) before any install or upgrade.
-**Upgrade the PHP client, configd management action, worker IPC modules and rc.d
-lifecycle together**; the generated-configuration upgrade also requires its
-RuntimeConfig adapter, templates and all backend consumers. See the
-[coordinated snapshot upgrade](docs/DEPLOYMENT.md#private-generated-worker-configuration-issue-48).
-In either case, copying only a new broker or UI file is not a supported
-upgrade from the old HTTP transport. No AP-side update or new firewall port is
-required. See the [transport cutover procedure](docs/DEPLOYMENT.md#management-transport-cutover).
+Download a versioned release archive and its checksum, verify and extract it on
+OPNsense, then run as root from the extracted directory (**no Git required**):
 
-The legacy `scripts/deploy-dev.sh` is disabled. Validate clean installation,
-upgrade, removal and recovery in a disposable OPNsense environment first.
-The UI lives under **Services → OpenWrt Admin** (`/ui/openwrtadmin`).
+```sh
+sh install.sh          # preview
+sh install.sh --apply  # confirm, back up, install or upgrade
+```
+
+For upgrades, download and verify the next release and run the same commands. No AP agent, firmware update
+or new firewall port is needed. Dependencies must already be installed.
+See [installation and recovery](docs/DEPLOYMENT.md) and [release policy](docs/RELEASING.md) for prerequisites and first use.
+This is a source installer, not yet a supported community package; native install,
+upgrade and recovery acceptance remain tracked in the validation matrix.
+
+Open **Services → OpenWrt Admin** (`/ui/openwrtadmin`) after installation.
 
 ## Security and backups
 
@@ -185,34 +186,11 @@ Per-router settings (under **Services → OpenWrt Admin → Routers**):
 - **SSH public key** — select the firewall key to authorize on this router
 - **AP group** — manage selected settings through configuration profiles; legacy whole-config synchronization is quarantined
 
-## Client text filtering
+## Client search and names
 
-The Clients page supports case-insensitive literal text filtering of hostname,
-MAC, IP, DHCP description, identity source and every AP/network/radio association.
-Filtering is local to the current client snapshot and remains active on refresh.
-It does not create associations or change DHCP/AP state; failed refreshes retain
-the prior snapshot with a stale-data notice. Raw JavaScript fixtures do not
-replace authenticated browser acceptance.
-
-### DHCP identity sources
-
-Client hints are read only from configured IPv4 sources: enabled Kea, enabled
-legacy ISC interfaces, or enabled dnsmasq with an IPv4 DHCP range. Disabled
-sources are not queried, so old lease files do not silently override the active
-backend. Kea/dnsmasq use fixed native configd lease actions; ISC reads its fixed
-lease file and honors expiry and the final record for each address.
-
-Legacy static maps, enabled Kea reservations and enabled dnsmasq MAC-bound host
-entries can supply configured hints. Static hints do not prove a current lease
-or wireless association. Dynamic hints join by normalized MAC only; conflicting
-enabled sources are not arbitrarily selected. Names/descriptions are sanitized
-and length-bounded. Unsupported IPv6 identity and neighbor joins are not guessed.
-
-The API reports each source's lookup status and per-field provenance. The
-displayed **checked** time is the lookup time, not an AP observation, a DHCP
-daemon heartbeat or a lease-renewal timestamp. Source failures/invalid records
-show an incomplete-identity notice while existing wireless associations remain
-visible. This is fixture-tested support, not native hardware certification.
+Search Clients by hostname, MAC, IP, description or AP/network. Names come from
+configured IPv4 DHCP sources (Kea, ISC or dnsmasq); unavailable or conflicting
+sources are labelled rather than guessed. [Identity sources and limits](docs/CLIENT_IDENTITIES.md).
 
 ## Testing
 
@@ -222,30 +200,13 @@ They use synthetic state and mocked services; OpenSSH-specific tests require the
 native tools and may skip when unavailable. PHP fixtures need PHP. No CI test
 should contact an AP or use live credentials.
 
-Recommended checks:
-
 ```sh
 bash scripts/check.sh
-python3 scripts/check_ui_scripts.py
 ```
 
-For native framework, HTTP authorization, SSH trust and package lifecycle gates,
-see the [validation matrix](docs/VALIDATION_MATRIX.md) and
+Offline tests are not native, browser or package acceptance. See the
+[validation matrix](docs/VALIDATION_MATRIX.md) and
 [SSH acceptance checklist](docs/SSH_TRUST.md#acceptance-and-recovery-checklist).
-These are separate evidence levels, not implied by an offline pass. The unit
-suite alone can also be run with:
-
-```sh
-make test
-# or
-python3 -m unittest discover -s tests -p 'test_*.py'
-```
-
-For Python, shell and optional PHP fixtures, run `bash scripts/check.sh`.
-Hosted CI also requires PHP lint and fleet JavaScript syntax checks in an
-isolated Linux container without AP credentials or deployment access. Native
-OPNsense and live UI acceptance remain separate gates; see
-[the validation matrix](docs/VALIDATION_MATRIX.md).
 
 # AI Disclosure
 
