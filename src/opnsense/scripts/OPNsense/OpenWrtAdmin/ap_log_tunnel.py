@@ -4,6 +4,8 @@ No AP packages, internet endpoint, TLS bypass or Python log listener. The native
 syslog-ng receiver binds one loopback-only TCP socket per inventory AP. Its
 rewrite tags the trusted tunnel endpoint, never a hostname supplied in a log.
 """
+import hashlib
+from ssh_trust import read_private
 import fcntl
 import os
 from pathlib import Path
@@ -67,11 +69,13 @@ def run(ident):
       key=Path(ref[7:].removesuffix('.pub'))
       if not key.is_absolute() or not key.is_file():raise ValueError('SSH identity unavailable')
      else:raise ValueError('unsupported SSH identity')
-     command=[m.ssh_binary(),'-N','-T','-F','/dev/null','-i',str(key),'-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','ExitOnForwardFailure=yes','-o','ConnectTimeout=5','-o','ServerAliveInterval=10','-o','ServerAliveCountMax=2','-o','LogLevel=ERROR','-R','127.0.0.1:'+str(REMOTE_PORT)+':127.0.0.1:'+str(source_port(ident)),user+'@'+address]
+     trust_epoch=hashlib.sha256(read_private(known)).digest()
+     command=[m.ssh_binary(),'-N','-T','-F','/dev/null','-i',str(key),'-o','IdentityAgent=none','-o','IdentitiesOnly=yes','-o','BatchMode=yes','-o','GlobalKnownHostsFile=/dev/null','-o','UpdateHostKeys=no','-o','VerifyHostKeyDNS=no','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),'-o','ExitOnForwardFailure=yes','-o','ConnectTimeout=5','-o','ServerAliveInterval=10','-o','ServerAliveCountMax=2','-o','LogLevel=ERROR','-R','127.0.0.1:'+str(REMOTE_PORT)+':127.0.0.1:'+str(source_port(ident)),user+'@'+address]
      child=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
      while child.poll() is None:
       current=m.state()
       m.write_json(m.DATA/('tunnel-'+ident+'.json'),dict(pid=os.getpid(),ssh_pid=child.pid,running=True,heartbeat=time.time()))
+      if hashlib.sha256(read_private(known)).digest()!=trust_epoch:break
       if not current.get('enabled') or not current.get('forwarded',{}).get(ident,{}).get('secure'):break
       time.sleep(1)
      if child.poll() is None:child.terminate()

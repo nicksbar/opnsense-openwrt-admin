@@ -10,6 +10,7 @@ import socket
 import sys
 import uuid
 import xml.etree.ElementTree as ET
+from runtime_config import SNAPSHOT, read_root
 
 
 def ipv4(value):
@@ -131,7 +132,7 @@ def preview(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', default='/conf/config.xml')
+    parser.add_argument('--config', default=str(SNAPSHOT))
     parser.add_argument('--receiver-ip', help='default: configured static LAN IPv4')
     parser.add_argument('--port', type=int, default=5514)
     parser.add_argument('--router', action='append', help='UUID subset; default all configured APs')
@@ -140,7 +141,7 @@ def main():
     parser.add_argument('--mapping', action='store_true', help='output non-secret UUID/source mapping instead')
     args = parser.parse_args()
     try:
-        root = ET.parse(args.config).getroot()
+        root = read_root(args.config)
         if args.preview_json:
             sys.stdout.write(json.dumps(preview(root)) + '\n')
             return

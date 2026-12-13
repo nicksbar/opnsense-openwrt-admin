@@ -136,8 +136,13 @@ class LiveService:
         self.expected_routers = None
 
     def status(self):
-        with urllib.request.urlopen('http://127.0.0.1:9783/v1/status', timeout=3) as r:
-            return json.load(r)
+        result = subprocess.run(['/usr/local/bin/python3',
+            '/usr/local/opnsense/scripts/OPNsense/OpenWrtAdmin/worker_management.py',
+            '--status'], capture_output=True, text=True, check=True, timeout=5)
+        reply = json.loads(result.stdout)
+        if reply.get('ok') is not True or not isinstance(reply.get('body'), dict):
+            raise ValueError('Private worker status unavailable')
+        return reply['body']
 
     def before(self):
         d = self.status()

@@ -4,6 +4,46 @@ The old `scripts/deploy-dev.sh` is disabled. It previously deleted installed
 plugin directories before linting replacements, and suppressed restart errors.
 Do not use an older copy of that script to deploy this fork.
 
+## Management transport cutover
+
+Current source uses configd/private Unix IPC, not loopback HTTP. Older narrow
+broker/template-only transactions below are **not sufficient to migrate an
+HTTP-based installation**. Do not mix old PHP clients with the new worker or
+upgrade only broker.py. This remains a reviewed, operator-authorized rollout,
+not a generic clean-install command or a certified community package.
+
+Install the following as one coordinated plugin-owned change:
+
+- `BrokerClient.php`: fixed configd caller and private request staging.
+- `actions_openwrtadmin.conf`: the fixed `management` action and group gate.
+- `worker_management.py`, `worker_ipc.py`, `worker_status.py` and `broker.py`.
+- Native `etc/rc.d/openwrtadmin` and its delegating `brokerctl.sh`.
+
+The release builder includes tracked IPC modules and the native action/service
+files. `policy_rollout.py` recognizes the relevant scoped paths and checks private
+worker health; `transaction.py` also uses private health, but retains its narrower
+file scope and cannot perform the initial coordinated migration by itself.
+The status-only example action is optional, not the management transport.
+
+Before activation, verify exact installed hashes, lint staged sources, exclude
+active/queued applies and fleet jobs, and retain restricted source/mode manifests
+and consistent SQLite snapshots. Hold the existing operation/deployment locks.
+Stop the worker before replacement, reload configd's action registration, then
+start the worker using rc.d. Startup creates/checks root 0700 runtime storage and
+www 0700 request staging; sockets and request files must be 0600. Do not manually
+make these writable to other users or expose another listening port.
+
+Verify real PHP/configd/worker status and read-only inventory/client/fleet queries,
+unchanged AP reachability and retained history, absence of TCP port 9783, denial
+of unprivileged socket access and fail-closed missing-worker behavior. Check the
+authenticated browser and negative CSRF cases separately from CLI tests.
+
+On failure, stop the new worker, restore the coordinated source set and modes,
+reload configd and restart the previous worker. Preserve newer journals/history;
+never blindly replay an uncertain operation. Reboot persistence and clean-install,
+removal and package-build acceptance remain separate validation gates. No AP
+firmware/package update or AP configuration change is needed for this cutover.
+
 ## Offline release preparation
 
 Run `./scripts/check.sh`, then:
@@ -161,3 +201,56 @@ restoration remains a manual disaster-recovery action with the broker stopped.
 Recovery tests use temporary directories and fake service hooks; they do not
 prove real-service activation or browser rendering. Keep deployment evidence
 and restricted backup locations out of public documentation.
+
+## Private generated worker configuration (issue #48)
+
+This source requires a coordinated upgrade beyond the Unix transport cutover.
+Include `runtime_config.py`, `RuntimeConfig.php`, the three
+`service/templates/OPNsense/OpenWrtAdmin/{+TARGETS,+CHMOD,runtime.xml}` files,
+configd actions, rc.d script, General/Settings/Service controllers, and the broker,
+logging, syslog-preview and policy consumers together. The scoped release builder
+and policy rollout manifest include these paths; do not upgrade only the worker.
+
+The fixed `openwrtadmin generate-config` action uses OPNsense's native
+Config/Template modules. It renders into a root-private staging directory,
+validates the projection, then fsyncs and atomically replaces
+`/var/db/openwrt-admin/runtime/runtime.xml` (root 0600 inside root 0700).
+Do not replace this sequence with a direct `template reload` into the live target:
+the platform renderer itself writes files non-atomically. The native renderer is
+retained; the small publisher adds private staging and atomic activation.
+
+The snapshot includes only plugin inventory/settings, management LAN address and
+two system retention values. The managed SSH private key remains necessary for
+existing consumers and is therefore in this private snapshot: it is **not** a
+public export or secret-free file. Never attach it to issues or diagnostics.
+Backend consumers cannot fall back to full firewall config.xml. Missing, partial,
+wrong-schema, symlinked or publicly accessible snapshots are rejected.
+
+Startup requires generation before reconciliation/polling. General settings,
+managed-key generation and inventory saves regenerate before dependent logging
+reconciliation. A failed regeneration invalidates the prior snapshot; the API
+reports that the model was saved but runtime generation failed. Do not assume
+that resubmitting a failed save is harmless; inspect the persisted model first.
+An external configuration restore/edit also requires regeneration or a reviewed
+service restart before backend use; no config.xml watcher is introduced.
+
+Acceptance before activation: native template rendering (empty/single/multiple
+APs, XML escaping, no unrelated firewall data), private modes, failed-generation
+invalidation, all PHP save paths, restored configurations and unchanged worker/
+fleet behavior. Test real framework ACL/CSRF separately; fixture controllers do
+not establish authorization. No AP changes are necessary as probes.
+
+Rollback must restore the coordinated callers, consumers, templates and lifecycle
+files. Preserve newer fleet/policy databases and protected keys. The snapshot is
+regenerable private state, not a replacement for retained model/credential backups.
+No automatic downgrade to config.xml-reading consumers is implemented.
+
+## Explicit SSH trust migration
+
+Deploy `ssh_trust.py`, the changed broker/policy/logging/tunnel helpers,
+`PolicyController.php`, `index.volt` and `_ssh_trust.volt` together; clear compiled
+Volt cache using the reviewed rollout helper. No AP update or trust-file rewrite
+is required. Preserve existing root-private known_hosts; check its mode before
+activation. New addresses no longer silently enroll during polling. Follow
+[SSH enrollment and rotation](SSH_TRUST.md); do not rotate live AP keys as tests.
+Native rendered UI and disposable-target rotation acceptance are separate gates.

@@ -1,6 +1,7 @@
 """Read-only fleet diagnostic dispatcher. Never executes package/config changes."""
 from contextlib import ExitStack
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -14,12 +15,37 @@ class FleetJobs:
         self.manager = manager
         self.store = JobStore(manager.store.root / 'fleet-jobs' / 'journal.sqlite')
 
-    def listing(self, archived=False):
-        if type(archived) is not bool:
-            raise ValueError("Expected archived boolean")
+    def listing(self, archived=False, terminal='all', limit=20, cursor=None, export=False):
+        if type(export) is not bool:
+            raise ValueError('Expected export boolean')
+        # Validate the complete request before recovery changes the journal.
+        self.store.page(archived, terminal, limit, cursor)
         self.store.recover_expired(self.manager.clock())
-        return dict(status='ok', jobs=[dict(job, targets=self.store.status(job['id']))
-                                      for job in self.store.recent(archived=archived)])
+        page = self.store.page(archived, terminal, limit, cursor)
+        if not export:
+            page['capacity'] = self.store.capacity()
+        if export:
+            def timestamp(value):
+                return value if type(value) is int and 0 <= value <= 253402300799 else None
+            states = set(self.store.TERMINAL) | {'queued', 'running', 'interrupted'}
+            evidence = []
+            for i, job in enumerate(page.pop('jobs')):
+                evidence.append(dict(
+                    collection='collection-' + str(i + 1),
+                    kind=job['kind'] if job['kind'] in ('diagnostic', 'package_plan') else 'unknown',
+                    created=timestamp(job['created']), archived=timestamp(job['archived']),
+                    resolution=None if job['resolved'] is None else dict(
+                        resolved=timestamp(job['resolved']),
+                        reason='read_only_collection_abandoned' if
+                        job['reason'] == 'read_only_collection_abandoned' else 'unknown'),
+                    targets=[dict(ap='ap-' + str(t['ordinal'] + 1),
+                                  state=t['state'] if t['state'] in states else 'unknown',
+                                  deadline=timestamp(t['deadline'])) for t in job['targets']]))
+            report = dict(schema=1, collections=evidence)
+            if len(json.dumps(report).encode()) > 1048576:
+                raise ValueError('Fleet export exceeds 1 MiB; request a smaller page')
+            page['report'] = report
+        return dict(status='ok', **page)
 
     def start(self, group_id, request_id):
         group = self.manager.store.get(ident(group_id), 'group')

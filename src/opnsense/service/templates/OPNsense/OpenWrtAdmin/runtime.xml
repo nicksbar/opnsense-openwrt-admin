@@ -1,0 +1,42 @@
+{# Private projection only: no unrelated firewall, DHCP or user configuration. #}
+{% set app = OPNsense.get('OpenWrtAdmin', {}) if OPNsense is defined else {} %}
+{% set settings = app.get('settings', {}) %}
+{% set routers = app.get('routers', {}).get('router', []) %}
+{% if routers is mapping %}{% set routers = [routers] %}{% endif %}
+<opnsense runtime_schema="1">
+<interfaces><lan><ipaddr>{{ interfaces.get('lan', {}).get('ipaddr', '') | e if interfaces is defined else '' }}</ipaddr></lan></interfaces>
+<OPNsense><OpenWrtAdmin><settings>
+<managed_key_comment>{{ settings.get('managed_key_comment', '') | e }}</managed_key_comment>
+<managed_public_key>{{ settings.get('managed_public_key', '') | e }}</managed_public_key>
+<managed_private_key>{{ settings.get('managed_private_key', '') | e }}</managed_private_key>
+<poll_interval_seconds>{{ settings.get('poll_interval_seconds', '') | e }}</poll_interval_seconds>
+<ssh_connect_timeout_seconds>{{ settings.get('ssh_connect_timeout_seconds', '') | e }}</ssh_connect_timeout_seconds>
+<ssh_command_timeout_seconds>{{ settings.get('ssh_command_timeout_seconds', '') | e }}</ssh_command_timeout_seconds>
+<max_parallel_polls>{{ settings.get('max_parallel_polls', '') | e }}</max_parallel_polls>
+<config_backup_limit>{{ settings.get('config_backup_limit', '') | e }}</config_backup_limit>
+<stats_retention_days>{{ settings.get('stats_retention_days', '') | e }}</stats_retention_days>
+<health_memory_warning>{{ settings.get('health_memory_warning', '') | e }}</health_memory_warning>
+<health_memory_critical>{{ settings.get('health_memory_critical', '') | e }}</health_memory_critical>
+<health_disk_warning>{{ settings.get('health_disk_warning', '') | e }}</health_disk_warning>
+<health_disk_critical>{{ settings.get('health_disk_critical', '') | e }}</health_disk_critical>
+<health_load_warning>{{ settings.get('health_load_warning', '') | e }}</health_load_warning>
+<health_load_critical>{{ settings.get('health_load_critical', '') | e }}</health_load_critical>
+<health_stale_polls>{{ settings.get('health_stale_polls', '') | e }}</health_stale_polls>
+</settings><routers>
+{% for router in routers %}<router uuid="{{ router.get('@uuid', '') | e }}">
+<address>{{ router.get('address', '') | e }}</address>
+<hostname>{{ router.get('hostname', '') | e }}</hostname>
+<description>{{ router.get('description', '') | e }}</description>
+<ssh_username>{{ router.get('ssh_username', '') | e }}</ssh_username>
+<ssh_key_ref>{{ router.get('ssh_key_ref', '') | e }}</ssh_key_ref>
+<sync_wifi_config_from>{{ router.get('sync_wifi_config_from', '') | e }}</sync_wifi_config_from>
+<sync_system_config_from>{{ router.get('sync_system_config_from', '') | e }}</sync_system_config_from>
+<sync_firewall_config_from>{{ router.get('sync_firewall_config_from', '') | e }}</sync_firewall_config_from>
+<sync_dhcp_config_from>{{ router.get('sync_dhcp_config_from', '') | e }}</sync_dhcp_config_from>
+<sync_rpcd_config_from>{{ router.get('sync_rpcd_config_from', '') | e }}</sync_rpcd_config_from>
+</router>{% endfor %}
+</routers></OpenWrtAdmin>
+<Syslog><general>
+{% for name in ['maxpreserve', 'maxfilesize'] %}<{{ name }}>{{ OPNsense.get('Syslog', {}).get('general', {}).get(name, '') | e if OPNsense is defined else '' }}</{{ name }}>{% endfor %}
+</general></Syslog></OPNsense>
+</opnsense>

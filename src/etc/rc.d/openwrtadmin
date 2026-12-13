@@ -31,6 +31,8 @@ openwrtadmin_prestart()
 {
     mkdir -p /var/db/openwrt-admin /var/db/openwrt-admin/keys "${openwrtadmin_logdir}"
     touch "${openwrtadmin_logfile}"
+    "${openwrtadmin_python}" -c 'import sys; sys.path.insert(0, "/usr/local/opnsense/scripts/OPNsense/OpenWrtAdmin"); from worker_management import prepare; prepare()' || return 1
+    "${openwrtadmin_python}" /usr/local/opnsense/scripts/OPNsense/OpenWrtAdmin/runtime_config.py >/dev/null || return 1
     # Restore the saved receiver and pinned tunnels after firewall reboot.
     if ! "${openwrtadmin_python}" /usr/local/opnsense/scripts/OPNsense/OpenWrtAdmin/ap_logging.py reconcile >/dev/null 2>&1; then
         logger -t openwrtadmin "AP logging reconciliation failed; inspect collector readiness"

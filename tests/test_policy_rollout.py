@@ -104,3 +104,15 @@ class PolicyRolloutTests(unittest.TestCase):
   lock.chmod(0o644)
   result=m.deploy({self.rel:b'new'},{self.rel:None},self.root,self.backup,service,upgrade_existing=True)
   self.assertEqual(result['status'],'verified_backend')
+
+ def test_dhcp_client_upgrade_scope_and_cache_expiry(self):
+  helper='usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/DhcpHelper.php'
+  view=m.MVC.format(kind='views')+'clientstats.volt'
+  self.assertIn(helper,m.PATHS);self.assertIn(view,m.PATHS)
+  self.assertNotIn(helper,m.NEW);self.assertNotIn(view,m.NEW)
+  cached=self.root/'var/lib/php/cache/_usr_local_opnsense_mvc_app_views_opnsense_openwrtadmin_clientstats.volt.php'
+  cached.parent.mkdir(parents=True);cached.write_text('old compiled template')
+  service=Service()
+  m.deploy({self.rel:b'new'},{self.rel:None},self.root,self.backup,service)
+  self.assertFalse(cached.exists())
+  self.assertEqual((self.backup/'compiled-views'/cached.name).read_text(),'old compiled template')
