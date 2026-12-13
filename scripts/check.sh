@@ -3,11 +3,15 @@
 set -eu
 cd "$(dirname "$0")/.."
 python3 -m unittest discover -s tests -p 'test_*.py'
+sh -n scripts/install.sh
 bash -n scripts/deploy-dev.sh
 sh -n src/opnsense/scripts/OPNsense/OpenWrtAdmin/brokerctl.sh
-find src/etc/rc.d src/etc/rc.syshook.d -type f -exec sh -n {} \;
+find src/etc/rc.d src/etc/rc.syshook.d -type f -exec sh -c 'for file do sh -n "$file" || exit 1; done' sh {} +
 git diff --check
+python3 scripts/check_ui_scripts.py
+node --test tests/test_ci_scope.mjs
 if command -v php >/dev/null 2>&1; then
+    find src tests -type f -name '*.php' -exec sh -c 'for file do php -l "$file" || exit 1; done' sh {} +
     php tests/test_service_methods.php src/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/Api/ServiceController.php
     php tests/test_runtime_config.php src/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/RuntimeConfig.php
     php tests/test_configd_worker.php src/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/ConfigdWorkerClient.php

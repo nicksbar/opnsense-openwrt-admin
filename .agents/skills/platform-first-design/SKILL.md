@@ -32,3 +32,10 @@ For SSH identity work, read [SSH trust](../../../docs/SSH_TRUST.md). Native
 OpenSSH discovery is only a candidate source, not independent verification.
 Keep inventory scope, stale-confirmation rejection, audit and unrelated trust
 entries intact; do not broaden this into automatic enrollment or AP key changes.
+
+For health/Stats design, read docs/OBSERVABILITY.md and inspect actual storage
+before promising history. Distinguish Linux available headroom from raw free/cache
+or process RSS, counters from rates, and unsupported/stale/reset data from zero.
+Keep optional kernel/driver metrics capability-gated and collection bounded; use
+native ubus/proc data before proposing agents. A threshold crossing is evidence,
+not a leak diagnosis or authorization to restart, clear caches or tune an AP.

@@ -29,8 +29,10 @@ than these rules and the existing runbooks.
 
 ```sh
 bash scripts/check.sh
-python3 scripts/check_ui_scripts.py
 ```
+
+This includes UI syntax, PHP lint/fixtures and CI classifier tests. See
+[release policy](RELEASING.md) for tag builds and change-scoped hosted checks.
 
 Use synthetic fixtures, temporary databases and mocked SSH/services. Never start
 the production broker or contact APs as part of CI. PHP fixtures run locally
