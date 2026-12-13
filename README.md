@@ -47,9 +47,6 @@ admission; no acceptance or certification is implied.
   Full/basic wpad conflicts and firmware/core-package changes are surfaced.
   **This is planning, not an install/remove or firmware flashing service.**
 
-See [health and memory interpretation](docs/OBSERVABILITY.md) for current metric
-semantics and what Stats does—and does not—retain.
-
 ### Diagnose and retain evidence
 
 - **Fleet diagnostic jobs:** bounded background read-only collection with durable
