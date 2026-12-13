@@ -74,36 +74,3 @@ python3 scripts/distribution.py v0.1.0 --output /tmp/openwrt-admin-release
 This requires a clean tracked checkout of the exact existing tag on `origin/main`.
 The installer needs only OPNsense's existing Python, PHP, Jinja2 and native modules.
 See [installation](DEPLOYMENT.md) for the target workflow and recovery details.
-
-## Verify the delivered artifact, not a substitute
-
-For an authorized target acceptance run, download the published archive **and**
-checksum from the same trusted release, then verify checksum, manifest version,
-commit and paths before execution. Use the extracted archive's `sh install.sh`
-preview and `--apply`, not a developer checkout or direct installer-library call.
-Check installed hashes/modes/owners and `release-info.json`, fresh worker/AP
-reachability and saved logging, plus a second invocation that no-ops without a
-restart. Preserve private recovery backups and confirm trust/history/configuration
-were not unexpectedly changed. A source rollback is not automatic database restore.
-
-Use the approved hostname and authenticated shared browser for rendered checks;
-a certificate failure at an IP URL does not establish that the hostname is broken.
-Never disable TLS validation to manufacture a pass. Inspect the current menu/routes
-rather than guessing URLs. Record exactly which views/interactions were tested;
-read-only browser smoke is not restricted-user, save/restore or clean-install proof.
-
-## Public promotion checklist
-
-- Review the proposed public commits, author/commit metadata, docs, assets and
-  complete artifact for private material. Keep local logs, backup paths and raw
-  acceptance evidence out of the public source/history.
-- Bring reviewed content onto a branch based on the GitHub repository's own main;
-  do not push Gitea refs/history or retag its commits into GitHub. Review the
-  resulting content diff and use a GitHub PR after explicit promotion approval.
-- For the **same release version**, compare the exact reviewed release trees,
-  not whichever main happens to be current. Later docs are still later content:
-  promote them separately without moving the existing release tag, or publish a
-  new patch version. Never silently rebuild an existing version from newer main.
-- Treat GitHub hosted checks and its first release upload as separate evidence;
-  successful Gitea builds do not prove GitHub token/runner/upload configuration.
-  Repo docs after a release do not alter the immutable archive already published.

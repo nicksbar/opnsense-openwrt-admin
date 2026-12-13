@@ -64,15 +64,3 @@ Creating tags/releases needs approval; fixture tags belong only in temporary rep
 CI skips runtime suites only for known docs-only changes and always runs full
 checks for release tags. Queued assets or workflow configuration are not publication
 proof. Verify actual downloadable assets/checksum after an authorized release.
-
-For delivered-artifact acceptance, follow the checklist in docs/RELEASING.md:
-download/verify the published assets and execute the archive's real CLI, including
-a repeat no-op check. A local rebuild or direct install() call is not equivalent.
-Use the approved browser hostname/session before diagnosing a certificate blocker;
-read menu routes, check actual rendered data and restore temporary UI filters.
-Do not weaken TLS or infer write/ACL acceptance from read-only page rendering.
-
-Before approved public promotion, review the public history/metadata as well as
-the tree. Compare exact release trees across hosts; later main/docs commits must
-not silently reuse an already published version. Do not assume another host's
-job token, release event or upload has been proven by a Gitea success.
