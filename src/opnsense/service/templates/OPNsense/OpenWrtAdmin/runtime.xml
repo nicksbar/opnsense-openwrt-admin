@@ -14,6 +14,7 @@
 <ssh_command_timeout_seconds>{{ settings.get('ssh_command_timeout_seconds', '') | e }}</ssh_command_timeout_seconds>
 <max_parallel_polls>{{ settings.get('max_parallel_polls', '') | e }}</max_parallel_polls>
 <config_backup_limit>{{ settings.get('config_backup_limit', '') | e }}</config_backup_limit>
+<resource_interval_minutes>{{ settings.get('resource_interval_minutes', '') | e }}</resource_interval_minutes>
 <stats_retention_days>{{ settings.get('stats_retention_days', '') | e }}</stats_retention_days>
 <health_memory_warning>{{ settings.get('health_memory_warning', '') | e }}</health_memory_warning>
 <health_memory_critical>{{ settings.get('health_memory_critical', '') | e }}</health_memory_critical>

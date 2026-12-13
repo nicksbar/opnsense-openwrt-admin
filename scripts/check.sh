@@ -9,7 +9,7 @@ sh -n src/opnsense/scripts/OPNsense/OpenWrtAdmin/brokerctl.sh
 find src/etc/rc.d src/etc/rc.syshook.d -type f -exec sh -c 'for file do sh -n "$file" || exit 1; done' sh {} +
 git diff --check
 python3 scripts/check_ui_scripts.py
-node --test tests/test_ci_scope.mjs
+node --test tests/test_ci_scope.mjs tests/test_resource_ui.mjs
 if command -v php >/dev/null 2>&1; then
     find src tests -type f -name '*.php' -exec sh -c 'for file do php -l "$file" || exit 1; done' sh {} +
     php tests/test_service_methods.php src/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/Api/ServiceController.php

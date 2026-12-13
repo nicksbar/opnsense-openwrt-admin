@@ -56,11 +56,27 @@ engineering reference; user instructions should explain the current path once.
 
 ## Versioned distribution
 
-Read docs/RELEASING.md. VERSION must match the vSemVer tag on reviewed main.
+Read docs/RELEASING.md. VERSION must match the vSemVer tag on that host's
+reviewed main. Choose versions independently from each host's release history.
 Use the same release builder on both hosts; never mirror private ancestry or
 retag an existing version. Test extraction, manifest/provenance, tamper rejection,
 Git-free preview and shared installer rollback before proposing a release.
+Keep incremental development in 0.1.x; a feature alone does not authorize a minor
+bump. Preserve published tags even when correcting future numbering.
 Creating tags/releases needs approval; fixture tags belong only in temporary repos.
 CI skips runtime suites only for known docs-only changes and always runs full
 checks for release tags. Queued assets or workflow configuration are not publication
 proof. Verify actual downloadable assets/checksum after an authorized release.
+
+For delivered-artifact acceptance, follow the checklist in docs/RELEASING.md:
+download/verify the published assets and execute the archive's real CLI, including
+a repeat no-op check. A local rebuild or direct install() call is not equivalent.
+Use the approved browser hostname/session before diagnosing a certificate blocker;
+read menu routes, check actual rendered data and restore temporary UI filters.
+Do not weaken TLS or infer write/ACL acceptance from read-only page rendering.
+
+Before approved public promotion, review the public history/metadata as well as
+the tree. Compare the proposed public tree with the pinned Gitea source and
+account for intended differences; use the previous GitHub release as the
+changelog baseline. Never reuse a published version on the same host. Do not assume another host's
+job token, release event or upload has been proven by a Gitea success.

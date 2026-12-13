@@ -119,3 +119,7 @@ database even under a permissive umask; reject linked database files. SQLite
 sidecars inherit the database's restrictive modes. A source-deployed installation
 is not a package-managed installation: `pkg which` and plugin-framework availability
 must be checked before claiming package install/upgrade/removal acceptance.
+
+For actual release-consumer acceptance (published download, real CLI and no-op),
+use [the release delivery checklist](RELEASING.md#verify-the-delivered-artifact-not-a-substitute).
+Do not substitute a locally built bundle or native framework fixture for that path.

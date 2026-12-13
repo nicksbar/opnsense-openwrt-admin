@@ -14,6 +14,7 @@ import time
 import traceback
 import urllib.parse
 from runtime_config import SNAPSHOT, read_root
+import resource_history
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -202,6 +203,17 @@ def integer_or_none(value):
         return None
 
 
+def wifi_signal_or_none(value):
+    """Native signed RSSI only; zero/sentinels/non-finite are not excellent Wi-Fi."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    # Comparisons reject NaN/Infinity and the common -128 invalid sentinel.
+    if not -127 <= value < 0:
+        return None
+    signal = int(value)
+    return signal if signal < 0 else None
+
+
 def router_label(router):
     if not isinstance(router, dict):
         return ""
@@ -255,6 +267,7 @@ class BrokerState:
             self._ssh_command_timeout = _int("ssh_command_timeout_seconds", DEFAULT_SSH_COMMAND_TIMEOUT_SECONDS, 2, 120)
             self._max_parallel_polls = _int("max_parallel_polls", DEFAULT_MAX_PARALLEL_POLLS, 1, 64)
             self._config_backup_limit = _int("config_backup_limit", DEFAULT_CONFIG_BACKUP_LIMIT, 1, 50)
+            self._resource_interval_minutes = _int("resource_interval_minutes", 5, 1, 60)
             self._stats_retention_days = _int("stats_retention_days", DEFAULT_STATS_RETENTION_DAYS, 7, 730)
         except Exception:
             self._poll_interval = DEFAULT_POLL_INTERVAL_SECONDS
@@ -262,6 +275,7 @@ class BrokerState:
             self._ssh_command_timeout = DEFAULT_SSH_COMMAND_TIMEOUT_SECONDS
             self._max_parallel_polls = DEFAULT_MAX_PARALLEL_POLLS
             self._config_backup_limit = DEFAULT_CONFIG_BACKUP_LIMIT
+            self._resource_interval_minutes = 5
             self._stats_retention_days = DEFAULT_STATS_RETENTION_DAYS
 
     def _ensure_paths(self):
@@ -314,6 +328,7 @@ class BrokerState:
           while the migration handles upgrades.
         """
         with self._db_context() as conn:
+            resource_history.initialize(conn)
             # ------------------------------------------------------------------ #
             # router_status — one row per configured router, updated every poll. #
             # ------------------------------------------------------------------ #
@@ -489,6 +504,7 @@ class BrokerState:
             "max_parallel_polls": "",
             "config_backup_limit": "",
             "stats_retention_days": "",
+            "resource_interval_minutes": "",
             'health_memory_warning': "",
             'health_memory_critical': "",
             'health_disk_warning': "",
@@ -717,10 +733,9 @@ class BrokerState:
             for client in clients.values():
                 if not isinstance(client, dict):
                     continue
-                signal = client.get("signal")
-                if not isinstance(signal, (int, float)):
+                signal = wifi_signal_or_none(client.get("signal"))
+                if signal is None:
                     continue
-                signal = int(signal)
                 signals.append(signal)
                 if signal >= -55:
                     histogram["excellent"] += 1
@@ -770,7 +785,7 @@ class BrokerState:
             for client in clients.values():
                 if not isinstance(client, dict):
                     continue
-                signal = integer_or_none(client.get("signal"))
+                signal = wifi_signal_or_none(client.get("signal"))
                 if signal is None:
                     continue
                 network_stats["signal_sum"] += signal
@@ -849,7 +864,7 @@ class BrokerState:
                         "ip_address": str(client.get("ipaddr") or "").strip() or None,
                         "network_name": str(network),
                         "radio_name": str(radio),
-                        "signal_dbm": integer_or_none(client.get("signal")),
+                        "signal_dbm": wifi_signal_or_none(client.get("signal")),
                         "rx_bytes": integer_or_none(client.get("rx_bytes"))
                         if integer_or_none(client.get("rx_bytes")) is not None
                         else integer_or_none(byte_counters.get("rx")),
@@ -1141,6 +1156,7 @@ class BrokerState:
             "load_1m": health["load_1m"],
             "uptime_seconds": health["uptime_seconds"],
             "memory_used_pct": health["memory_used_pct"],
+            "resource_metrics": resource_history.memory_metrics(system_info),
             "wifi_clients": wifi_clients,
             "wifi_clients_by_radio": wifi_clients_by_radio,
             "wifi_clients_by_network": wifi_clients_by_network,
@@ -1208,6 +1224,7 @@ class BrokerState:
 
     def write_poll_results(self, routers, results):
         router_map = {router["router_uuid"]: router for router in routers}
+        health_policy = self.health_policy()
         with self._db_context() as conn:
             previous_network_clients = {}
             for row in conn.execute(
@@ -1427,10 +1444,13 @@ class BrokerState:
                         ),
                     )
 
+                resource_history.write(conn, item, health_policy["health_memory_warning"],
+                                       health_policy["health_memory_critical"], self._resource_interval_minutes)
                 if item.get("reachable"):
                     self.write_hourly_network_stats(conn, item)
 
             self.cleanup_old_hourly_stats(conn)
+            resource_history.prune(conn, datetime.now(timezone.utc), self._stats_retention_days)
 
     def poll_all(self):
         config = self.load_config()
@@ -2021,13 +2041,17 @@ class BrokerState:
         return [dict(row) for row in rows]
 
     def stats_rows(self, start_at=None, end_at=None, router_uuids=None, network_names=None):
-        end_dt = parse_iso_datetime(end_at) or datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        end_dt = parse_iso_datetime(end_at) or datetime.now(timezone.utc)
         start_dt = parse_iso_datetime(start_at) or (end_dt - timedelta(days=7))
         if start_dt > end_dt:
             start_dt, end_dt = end_dt, start_dt
 
-        router_uuids = [str(value).strip() for value in (router_uuids or []) if str(value).strip()]
-        network_names = [str(value).strip() for value in (network_names or []) if str(value).strip()]
+        for values in (router_uuids, network_names):
+            if values is not None and (not isinstance(values, list) or len(values) > 64
+                    or any(not isinstance(v, str) or len(v) > 256 for v in values)):
+                raise ValueError("Choose at most 64 APs/networks with valid names")
+        router_uuids = list(dict.fromkeys(value.strip() for value in (router_uuids or []) if value.strip()))
+        network_names = list(dict.fromkeys(value.strip() for value in (network_names or []) if value.strip()))
 
         query = [
             """
@@ -2063,6 +2087,8 @@ class BrokerState:
 
         with self._db_context() as conn:
             rows = [dict(row) for row in conn.execute("\n".join(query), params).fetchall()]
+            resources = resource_history.read(conn, start_dt.isoformat(),
+                end_dt.isoformat(), router_uuids)
             routers = [
                 {
                     "router_uuid": str(row["router_uuid"] or ""),
@@ -2093,6 +2119,7 @@ class BrokerState:
             "status": "ok",
             "start_at": hour_bucket_iso(start_dt.isoformat()),
             "end_at": hour_bucket_iso(end_dt.isoformat()),
+            "resources": resources,
             "selected_routers": router_uuids,
             "selected_networks": network_names,
             "routers": routers,
@@ -2234,15 +2261,13 @@ class BrokerHandler(BaseHTTPRequestHandler):
             result = STATE.run_router_action(action, [str(item) for item in routers if str(item).strip()])
             self._send(200 if result.get("status") == "ok" else 400, result)
         elif parsed.path == "/v1/stats":
-            self._send(
-                200,
-                STATE.stats_rows(
-                    payload.get("start_at"),
-                    payload.get("end_at"),
-                    payload.get("routers"),
-                    payload.get("networks"),
-                ),
-            )
+            try:
+                result = STATE.stats_rows(payload.get("start_at"), payload.get("end_at"),
+                    payload.get("routers"), payload.get("networks"))
+            except (ValueError, TypeError):
+                self._send(400, {"status": "error", "message": "Invalid Stats filters."})
+                return
+            self._send(200, result)
         elif parsed.path == "/v1/config-sync":
             routers = payload.get("routers") or []
             if not isinstance(routers, list):

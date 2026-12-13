@@ -28,8 +28,10 @@ admission; no acceptance or certification is implied.
   lease/reservation names from Kea, ISC or dnsmasq. APs need not run DHCP.
   Sources and incomplete lookups are reported; a lease never invents a wireless
   association. IPv6 identity joining is not implemented.
-- **Historical statistics:** explore hourly client counts and signal trends by
-  AP, wireless network and time range. These are observations, not a site survey
+- **Historical statistics:** compare hourly RAM headroom minima/means, load and
+  disk peaks per AP, plus client counts and signal trends by network/time range.
+  [Resource history](docs/RESOURCE_HISTORY.md) starts after upgrading, with bounded
+  retention and explicit gaps/unsupported values. These are observations, not a site survey
   or a guarantee of coverage, throughput or roaming success.
 
 ### Review and manage shared settings
@@ -46,6 +48,9 @@ admission; no acceptance or certification is implied.
   with groups, and compare installed APK/opkg inventory and hardware constraints.
   Full/basic wpad conflicts and firmware/core-package changes are surfaced.
   **This is planning, not an install/remove or firmware flashing service.**
+
+See [health and memory interpretation](docs/OBSERVABILITY.md) for current metric
+semantics and what Stats does—and does not—retain.
 
 ### Diagnose and retain evidence
 
