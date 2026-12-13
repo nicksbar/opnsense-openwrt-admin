@@ -33,6 +33,7 @@
                 <MinimumValue>1</MinimumValue>
                 <MaximumValue>50</MaximumValue>
             </config_backup_limit>
+            <resource_interval_minutes type="IntegerField"><Default>5</Default><MinimumValue>1</MinimumValue><MaximumValue>60</MaximumValue></resource_interval_minutes>
             <stats_retention_days type="IntegerField">
                 <Default>90</Default>
                 <MinimumValue>7</MinimumValue>

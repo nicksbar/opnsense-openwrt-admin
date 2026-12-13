@@ -56,6 +56,8 @@
         var statusLine = $("#openwrtAdminStatsStatus");
         var emptyState = $("#openwrtAdminStatsEmpty");
         var clientsChart;
+        var resourceCharts = {};
+        var lastStatsData;
         var signalChart;
         var statsRequest;
         var statsSequence = 0;
@@ -223,6 +225,105 @@
             return datasets;
         }
 
+        // Resource helpers: pure data transforms, exercised with synthetic fixtures.
+        function resourceDatasets(rows, routers, metric) {
+            var labels = {}, grouped = {}, datasets = [];
+            routers.forEach(function(r) { labels[r.router_uuid] = r.label || r.router_uuid; });
+            rows.forEach(function(row) {
+                (grouped[row.router_uuid] || (grouped[row.router_uuid] = [])).push(row);
+            });
+            Object.keys(grouped).sort().forEach(function(id, index) {
+                var records = grouped[id].slice().sort(function(a, b) { return a.hour_bucket.localeCompare(b.hour_bucket); });
+                var low = metric.indexOf('available') === 0, divisor = metric.endsWith('_bytes') ? 1048576 : 1;
+                var mean = [], extreme = [], previous = null, step = 3600000;
+                records.forEach(function(row) {
+                    var time = Date.parse(row.hour_bucket), value = row.metrics[metric];
+                    if (previous !== null && time - previous > step) {
+                        // Explicit null stops Chart.js joining an unobserved hour.
+                        mean.push({x: new Date(previous + step).toISOString(), y: null});
+                        extreme.push({x: new Date(previous + step).toISOString(), y: null});
+                    }
+                    mean.push({x: row.hour_bucket, y: value ? value.mean / divisor : null});
+                    extreme.push({x: row.hour_bucket, y: value ? value[low ? 'min' : 'max'] / divisor : null});
+                    previous = time; step = (row.resolution_seconds || 3600) * 1000;
+                });
+                [[mean, ' mean', []], [extreme, low ? ' minimum' : ' maximum', [5, 3]]].forEach(function(spec) {
+                    datasets.push({label: (labels[id] || id) + spec[1], data: spec[0], borderDash: spec[2],
+                        borderColor: colorForIndex(index, 0.9), borderWidth: 2, pointRadius: 2,
+                        pointHoverRadius: 4, fill: false, spanGaps: false, tension: 0});
+                });
+            });
+            return datasets;
+        }
+
+        function resourceSummary(rows) {
+            var grouped = {};
+            rows.forEach(function(row) {
+                var s = grouped[row.router_uuid] || (grouped[row.router_uuid] = {
+                    samples: 0, reachable: 0, known: 0, warning: 0, critical: 0,
+                    resets: 0, minimum: null, minimumBytes: null, peakLoad: null, peakDisk: null, sum: 0, latest: ''});
+                s.samples += row.samples; s.reachable += row.reachable_samples;
+                s.warning += row.warning_samples; s.critical += row.critical_samples;
+                s.resets += row.uptime_resets;
+                s.latest = s.latest > row.last_sample ? s.latest : row.last_sample;
+                [['load_1m', 'peakLoad'], ['root_used_pct', 'peakDisk']].forEach(function(spec) {
+                    var metric = row.metrics[spec[0]];
+                    if (metric) { s[spec[1]] = s[spec[1]] === null ? metric.max : Math.max(s[spec[1]], metric.max); }
+                });
+                var percent = row.metrics.available_pct, bytes = row.metrics.available_bytes;
+                if (percent) {
+                    s.known += percent.count; s.sum += percent.mean * percent.count;
+                    s.minimum = s.minimum === null ? percent.min : Math.min(s.minimum, percent.min);
+                }
+                if (bytes) { s.minimumBytes = s.minimumBytes === null ? bytes.min : Math.min(s.minimumBytes, bytes.min); }
+            });
+            return grouped;
+        }
+        // End pure resource helpers.
+
+        function renderResources(data) {
+            var resource = data.resources || {}, rows = resource.rows || [], routers = data.routers || [];
+            var units = {available_pct: 'Available RAM (%)', available_bytes: 'Available RAM (MiB)',
+                load_1m: 'Load (1 minute, not CPU %)', root_used_pct: 'Root filesystem used (%)',
+                free_bytes: 'Free RAM (MiB)', cached_bytes: 'Cached RAM (MiB)',
+                buffered_bytes: 'Buffered RAM (MiB)', slab_bytes: 'Slab RAM (MiB)', total_bytes: 'Total RAM (MiB)'};
+            Object.keys(units).forEach(function(metric) {
+                if (!resourceCharts[metric]) {
+                    resourceCharts[metric] = new Chart(document.getElementById('resource_' + metric), {
+                        type: 'line', data: {datasets: []}, options: {responsive: true, maintainAspectRatio: false,
+                            animation: false, interaction: {mode: 'nearest', intersect: false},
+                            plugins: {legend: {position: 'bottom'}},
+                            scales: {x: {type: 'time', time: {tooltipFormat: 'YYYY-MM-DD HH:mm'}},
+                                y: {beginAtZero: true, title: {display: true, text: units[metric]}}}}});
+                }
+                var chart = resourceCharts[metric];
+                chart.data.datasets = resourceDatasets(rows, routers, metric);
+                chart.options.scales.x.min = resource.start_at || data.start_at;
+                chart.options.scales.x.max = resource.end_at || data.end_at;
+                chart.options.scales.y.max = metric.endsWith('_pct') ? 100 : undefined;
+                chart.update('none');
+            });
+            var summary = resourceSummary(rows), labels = {}, table = $('#openwrtAdminResourceSummary').empty();
+            routers.forEach(function(r) { labels[r.router_uuid] = r.label || r.router_uuid; });
+            function numeric(value, unit) { return value === null ? 'Unavailable' : value.toFixed(1) + unit; }
+            Object.keys(summary).sort(function(a, b) {
+                var av = summary[a].minimum, bv = summary[b].minimum;
+                return (av === null ? Infinity : av) - (bv === null ? Infinity : bv) || a.localeCompare(b);
+            }).forEach(function(id) {
+                var s = summary[id], row = $('<tr>');
+                [labels[id] || id, numeric(s.minimum, '%'), numeric(s.minimumBytes === null ? null : s.minimumBytes / 1048576, ' MiB'),
+                    numeric(s.known ? s.sum / s.known : null, '%'), numeric(s.peakLoad, ''), numeric(s.peakDisk, '%'), s.warning + ' / ' + s.critical,
+                    s.reachable + '/' + s.samples + ' reachable; ' + s.known + ' RAM samples', s.resets,
+                    formatDateTime(s.latest)].forEach(function(value) { row.append($('<td>').text(value)); });
+                table.append(row);
+            });
+            var notice = rows.length ? 'Resource observations; network filters do not apply. Missing intervals are gaps. Resolution is configured in Settings; existing history keeps its original resolution.' :
+                'No retained resource samples in this range. History begins after upgrading; older data is not backfilled.';
+            if (resource.range_clipped) { notice += ' Resource view limited to the last 31 days of the requested range.'; }
+            if (resource.truncated) { notice += ' Point limit reached: only the newest resource points are shown.'; }
+            $('#openwrtAdminResourceStatus').text(notice);
+        }
+
         function ensureCharts() {
             if (!clientsChart) {
                 clientsChart = new Chart(document.getElementById("openwrtAdminClientsChart"), {
@@ -327,6 +428,8 @@
         }
 
         function renderStats(data) {
+            lastStatsData = data;
+            renderResources(data);
             var rows = Array.isArray(data.rows) ? data.rows : [];
             var hours = {}, networks = {}, newest = "";
             rows.forEach(function(row) {
@@ -409,6 +512,7 @@
             loadStats();
         });
 
+
         $("#openwrtAdminStatsReset").click(function() {
             $("#openwrtAdminStatsRouters").val([]);
             $("#openwrtAdminStatsNetworks").val([]);
@@ -443,7 +547,7 @@
             <div class="alert alert-danger hidden" id="openwrtAdminStatsBrokerBanner"></div>
             <div class="box box-default">
                 <div class="box-header with-border">
-                    <h3 class="box-title">{{ lang._('Wi-Fi History') }}</h3>
+                    <h3 class="box-title">{{ lang._('AP & Wi-Fi History') }}</h3>
                     <div class="box-tools pull-right">
                         <span class="text-muted" id="openwrtAdminStatsStatus"></span>
                     </div>
@@ -493,6 +597,28 @@
 
                     <p id="openwrtAdminStatsSummary" role="status" aria-live="polite"></p>
                     <hr />
+
+                    <div class="box box-default">
+                        <div class="box-header"><h3 class="box-title">{{ lang._('AP resource summary and trends') }}</h3></div>
+                        <div class="box-body">
+                            <div class="table-responsive"><table class="table table-condensed">
+                                <thead><tr><th>{{ lang._('AP') }}</th><th>{{ lang._('Lowest headroom') }}</th><th>{{ lang._('Lowest available RAM') }}</th><th>{{ lang._('Mean headroom') }}</th><th>{{ lang._('Peak load') }}</th><th>{{ lang._('Peak disk use') }}</th><th>{{ lang._('Warning / critical samples') }}</th><th>{{ lang._('Observed polls / RAM samples') }}</th><th>{{ lang._('Uptime resets') }}</th><th>{{ lang._('Last observation') }}</th></tr></thead>
+                                <tbody id="openwrtAdminResourceSummary"></tbody>
+                            </table></div>
+                            <p class="help-block">{{ lang._('Warning counts include critical samples, using the thresholds active at collection. They are not continuous low-memory durations. Network filters affect Wi-Fi charts only. Uptime resets are observed decreases, not inferred reboot causes.') }}</p>
+<p role="status" id="openwrtAdminResourceStatus"></p>
+<p class="help-block">Solid: interval mean; dashed: observed minimum available RAM or maximum of other metrics. Memory categories overlap; do not add them. Load is not CPU utilization. Unsupported values stay blank.</p>
+<h4>Available RAM (%)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_available_pct"></canvas></div>
+<h4>Available RAM (MiB)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_available_bytes"></canvas></div>
+<h4>System load (1 minute)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_load_1m"></canvas></div>
+<h4>Root filesystem used (%)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_root_used_pct"></canvas></div>
+<h4>Free RAM (MiB)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_free_bytes"></canvas></div>
+<h4>Cached RAM (MiB)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_cached_bytes"></canvas></div>
+<h4>Buffered RAM (MiB)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_buffered_bytes"></canvas></div>
+<h4>Slab RAM (MiB)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_slab_bytes"></canvas></div>
+<h4>Total RAM (MiB)</h4><div class="openwrt-admin-stats-chart-wrap"><canvas id="resource_total_bytes"></canvas></div>
+                        </div>
+                    </div>
 
                     <div class="box box-default">
                         <div class="box-header with-border">

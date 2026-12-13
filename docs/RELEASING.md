@@ -2,11 +2,20 @@
 
 ## Version policy
 
-`VERSION` is the single release version (also read by the draft native package
-Makefile), starting at **0.1.0**. We use SemVer:
+Gitea and GitHub have independent release schedules and version sequences.
+`VERSION` records the version of that repository's source (and is also read by
+the draft native package Makefile). Choose the next version from the destination
+host's own release history; do not copy the Gitea `VERSION` when promoting to
+GitHub. For example, GitHub can ship `v0.1.1` with reviewed changes from Gitea
+`v0.1.3`. We use SemVer:
 
-- `0.MINOR.PATCH` while interfaces and packaging are evolving: minor for features
-  or breaking changes; patch for compatible fixes and documentation releases.
+- Stay in the **0.1.x development series** for incremental features, fixes and
+  documentation releases. Do not advance the minor version for each feature.
+  Move to a new minor series only by an explicit release-planning decision for
+  a substantial milestone or incompatible contract change.
+- Gitea's published `v0.2.0` remains immutable. Its return to 0.1.x was a
+  numbering correction, not a source rollback. Consumers sorting versions
+  numerically may regard 0.2.0 as newer. This does not affect GitHub numbering.
 - `1.0.0` will mark an intentionally stable supported contract, not automatic
   community admission. Before and after 1.0, breaking changes need migration notes.
 - Optional release candidates use `0.1.0-rc.1`. Tags are exactly `v` + `VERSION`.
@@ -35,13 +44,13 @@ wait for successful assets before using it. Direct API-created releases must emi
 an Actions event or be followed by manual dispatch. Draft creation alone is not
 publication. No real tag or release is created by a pull-request test.
 
-Both hosts use the same builder and rules. Gitea remains primary; GitHub source
-sync still requires review/approval. Tag each host's equivalent reviewed main
-commit with the same version; do not mirror private ancestry. Commits and therefore
-archive hashes can differ across the two histories. Compare the source tree IDs
-and payload content when coordinating versions. Never reuse a version for different
-application content or move a published tag. Build once per host from immutable
-source; retries compare existing asset bytes and refuse replacement.
+Both hosts use the same builder and validation rules. Gitea remains primary;
+GitHub source sync still requires review and approval. Neither matching
+versions nor matching trees are required. A version identifies a release on its
+own host, not across hosts; use the host, tag, and manifest commit/tree to identify
+the source. Never reuse a version for different content on the same host or move
+a published tag. Build once per host from immutable source; retries compare
+existing asset bytes and refuse replacement.
 
 GitHub publishing uses its job token with `contents: write`. Gitea uses its built-in
 job token (`gitea.token`); the repository/runner must permit release writes. No
@@ -74,3 +83,37 @@ python3 scripts/distribution.py v0.1.0 --output /tmp/openwrt-admin-release
 This requires a clean tracked checkout of the exact existing tag on `origin/main`.
 The installer needs only OPNsense's existing Python, PHP, Jinja2 and native modules.
 See [installation](DEPLOYMENT.md) for the target workflow and recovery details.
+
+## Verify the delivered artifact, not a substitute
+
+For an authorized target acceptance run, download the published archive **and**
+checksum from the same trusted release, then verify checksum, manifest version,
+commit and paths before execution. Use the extracted archive's `sh install.sh`
+preview and `--apply`, not a developer checkout or direct installer-library call.
+Check installed hashes/modes/owners and `release-info.json`, fresh worker/AP
+reachability and saved logging, plus a second invocation that no-ops without a
+restart. Preserve private recovery backups and confirm trust/history/configuration
+were not unexpectedly changed. A source rollback is not automatic database restore.
+
+Use the approved hostname and authenticated shared browser for rendered checks;
+a certificate failure at an IP URL does not establish that the hostname is broken.
+Never disable TLS validation to manufacture a pass. Inspect the current menu/routes
+rather than guessing URLs. Record exactly which views/interactions were tested;
+read-only browser smoke is not restricted-user, save/restore or clean-install proof.
+
+## Public promotion checklist
+
+- Review the proposed public commits, author/commit metadata, docs, assets and
+  complete artifact for private material. Keep local logs, backup paths and raw
+  acceptance evidence out of the public source/history.
+- Bring reviewed content onto a branch based on the GitHub repository's own main;
+  do not push Gitea refs/history or retag its commits into GitHub. Review the
+  resulting content diff and use a GitHub PR after explicit promotion approval.
+- Pin the reviewed Gitea source and compare it with the proposed GitHub tree.
+  Account for intentional differences such as GitHub's `VERSION`, public-safe
+  documentation, and changes not selected for promotion. Write the GitHub
+  changelog against the previous GitHub release, not against the Gitea tag.
+  Never rebuild an existing release from newer main.
+- Treat GitHub hosted checks and its first release upload as separate evidence;
+  successful Gitea builds do not prove GitHub token/runner/upload configuration.
+  Repo docs after a release do not alter the immutable archive already published.

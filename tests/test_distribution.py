@@ -17,6 +17,7 @@ import distribution as d
 import install as installer
 
 
+@unittest.skipUnless(shutil.which('git'), 'Git required on the build host for distribution fixtures')
 class DistributionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

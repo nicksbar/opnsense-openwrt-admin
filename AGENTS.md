@@ -106,8 +106,9 @@ See [development](docs/DEVELOPMENT.md), [validation](docs/VALIDATION_MATRIX.md),
 
 ## Versioned releases and CI
 
-- Follow docs/RELEASING.md: VERSION and vSemVer tags must match on both hosts;
-  tag only reviewed main commits, never invent automatic version bumps.
+- Follow docs/RELEASING.md: Gitea and GitHub version independently; a vSemVer
+  tag must match `VERSION` on that host's reviewed main commit. Never invent
+  automatic version bumps.
 - Tagging/publishing requires explicit approval. A workflow change does not authorize
   creating a release, pushing tags or syncing private Gitea history to GitHub.
 - Reuse scripts/distribution.py and install.py; do not add a separate installer.

@@ -468,6 +468,54 @@ class BrokerStateTestCase(unittest.TestCase):
             count = conn.execute("SELECT COUNT(*) FROM router_network_hourly_stats").fetchone()[0]
         self.assertEqual(count, 0)
 
+    def test_resource_history_roundtrip_uses_existing_poll_without_extra_ssh(self):
+        router = dict(router_uuid="resource-ap", address="192.0.2.20", hostname="AP fixture",
+                      description="", ssh_key_ref="managed:openwrt-admin")
+        self.state.sync_router_rows([router])
+        item = self.state._make_error_result(router["router_uuid"], "fixture", "")
+        item.update(reachable=1, uptime_seconds=100, load_1m=0.25,
+                    root_used_pct=2, resource_metrics=self.module.resource_history.memory_metrics(
+                        {"memory": {"total": 1000000, "available": 15000}}))
+        with mock.patch.object(self.state, "run_ssh", side_effect=AssertionError("Unexpected SSH")):
+            self.state.write_poll_results([router], [item])
+            result = self.state.stats_rows(router_uuids=[router["router_uuid"]], network_names=["unrelated"])
+        rows = result["resources"]["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["metrics"]["available_pct"]["min"], 1.5)
+        self.assertEqual(rows[0]["critical_samples"], 1)
+        self.assertEqual(result["rows"], [])  # no Wi-Fi samples invented
+        self.assertIn("network filters do not apply", result["resources"]["scope"])
+        with self.state._db_context() as conn:
+            self.assertEqual(conn.execute("PRAGMA quick_check").fetchone()[0], "ok")
+        self.assertEqual(self.state._db_path.stat().st_mode & 0o777, 0o600)
+
+    def test_stats_rejects_oversized_or_malformed_filters_before_sql(self):
+        for value in (["ap"] * 65, "not-a-list", [None], ["x" * 257]):
+            with self.subTest(value=type(value).__name__), self.assertRaises(ValueError):
+                self.state.stats_rows(router_uuids=value)
+        with self.assertRaises(ValueError):
+            self.state.stats_rows(network_names=["network"] * 65)
+
+    def test_invalid_native_rssi_is_unknown_not_excellent_or_zero_history(self):
+        bad = [0, 1, -128, -200, True, None, float('nan'), float('inf'), '-60', -0.5]
+        for value in bad:
+            with self.subTest(value=repr(value)):
+                self.assertIsNone(self.module.wifi_signal_or_none(value))
+        self.assertEqual(self.module.wifi_signal_or_none(-60), -60)
+        self.assertEqual(self.module.wifi_signal_or_none(-127), -127)
+        clients = {f'02:00:00:00:00:{i:02x}': {'signal': value} for i, value in enumerate(bad)}
+        clients['02:00:00:00:01:01'] = {'signal': -60}
+        outputs = [{'network': 'Fixture', 'radio': 'phy0-ap0', 'payload': {'clients': clients}}]
+        summary = self.state.parse_signal_stats(outputs)
+        self.assertEqual(summary['best_signal_dbm'], -60)
+        self.assertEqual(summary['worst_signal_dbm'], -60)
+        network = self.state.parse_network_stats(outputs)[0]
+        self.assertEqual(network['client_count'], len(clients))
+        self.assertEqual(network['signal_sample_count'], 1)
+        self.assertEqual(network['signal_sum'], -60)
+        associations = self.state.parse_client_associations(outputs)
+        self.assertEqual(sum(row['signal_dbm'] is not None for row in associations), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

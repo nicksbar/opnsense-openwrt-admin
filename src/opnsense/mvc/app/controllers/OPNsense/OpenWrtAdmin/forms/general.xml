@@ -42,10 +42,16 @@
         <help>Maximum number of historical backups retained per router per config type (wifi, system, firewall, dhcp, rpcd). Oldest entries are pruned automatically. Default: 8.</help>
     </field>
     <field>
-        <id>settings.stats_retention_days</id>
-        <label>Hourly stats retention (days)</label>
+        <id>settings.resource_interval_minutes</id>
+        <label>Resource history interval (minutes)</label>
         <type>text</type>
-        <help>How long hourly Wi-Fi client and signal history is retained before cleanup. Default: 90 days (about 3 months).</help>
+        <help>1–60 minutes; default 5. Applies to future AP resource aggregates, not Wi-Fi history. Collection still follows the polling interval; shorter buckets cannot create extra observations. Smaller intervals consume retention capacity sooner.</help>
+    </field>
+    <field>
+        <id>settings.stats_retention_days</id>
+        <label>Stats retention (days)</label>
+        <type>text</type>
+        <help>Maximum age for Wi-Fi and AP resource history. Resource row/byte caps may shorten this. Default: 90 days.</help>
     </field>
     <field><id>settings.health_memory_warning</id><label>Memory warning: available below (%)</label><type>text</type><help>Default 20%. Applies immediately after saving.</help></field>
     <field><id>settings.health_memory_critical</id><label>Memory critical: available below (%)</label><type>text</type><help>Must be below the memory warning. Default 10%.</help></field>
