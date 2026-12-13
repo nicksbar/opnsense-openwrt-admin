@@ -12,7 +12,7 @@ VIEWS = ROOT / 'src/opnsense/mvc/app/views/OPNsense/OpenWrtAdmin'
 def main():
     with tempfile.TemporaryDirectory(prefix='owa-js-check-') as tmp:
         for name in ('configuration', 'packages', 'diagnostics', 'stats',
-                     'general', 'index', 'logs', '_logging_plan', 'clientstats'):
+                     'general', 'index', 'logs', '_logging_plan', '_ssh_trust', 'clientstats'):
             blocks = re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>', (VIEWS / (name + '.volt')).read_text(), re.S)
             if not blocks:
                 raise ValueError('No inline scripts: ' + name)

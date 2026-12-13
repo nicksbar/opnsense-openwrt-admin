@@ -17,10 +17,15 @@ class PolicyController extends ApiControllerBase
         catch (\Throwable $error) { return ['status'=>'error','message'=>'Invalid configuration JSON.']; }
         $action=is_object($body) ? ($body->action ?? null) : null;
         $data=is_object($body) ? ($body->data ?? new \stdClass()) : null;
-        $allowed=['fleet_list','fleet_start','fleet_resume','fleet_cancel','fleet_close_interrupted','fleet_archive','diagnostic_collect','diagnostic_report','package_inspect','package_save','package_compare','catalog','inspect','save_profile','import_profile','save_group','delete','preview','start','job','compare','merge','export'];
+        $allowed=['trust_status','trust_scan','trust_commit','fleet_list','fleet_start','fleet_resume','fleet_cancel','fleet_close_interrupted','fleet_archive','diagnostic_collect','diagnostic_report','package_inspect','package_save','package_compare','catalog','inspect','save_profile','import_profile','save_group','delete','preview','start','job','compare','merge','export'];
         if (!is_string($action) || !in_array($action,$allowed,true) || !is_object($data) || strlen(json_encode($data))>524288) {
             return ['status'=>'error','message'=>'Invalid or oversized configuration request.'];
         }
+        // Audit identity is server-owned, never accepted from the request body.
+        if ($action === 'trust_commit') {
+            $data->actor = (string)$this->getUserName();
+        }
+        $this->response->setHeader('Cache-Control', 'no-store');
         try {
             $result=(new BrokerClient())->policy($action,(array)$data);
             $body=$result['body'] ?? null;

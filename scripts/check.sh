@@ -8,6 +8,9 @@ sh -n src/opnsense/scripts/OPNsense/OpenWrtAdmin/brokerctl.sh
 find src/etc/rc.d src/etc/rc.syshook.d -type f -exec sh -n {} \;
 git diff --check
 if command -v php >/dev/null 2>&1; then
+    php tests/test_service_methods.php src/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/Api/ServiceController.php
+    php tests/test_runtime_config.php src/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/RuntimeConfig.php
+    php tests/test_configd_worker.php src/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/ConfigdWorkerClient.php
     php tests/test_plugin_logger.php src/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/Logger.php
     php tests/test_policy_actions.php src/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/Api/PolicyController.php
     php tests/test_general_security.php src/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/Api/GeneralController.php

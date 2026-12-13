@@ -5,6 +5,8 @@ also hold ap_operation.ap_lease for the full operation and verify actual state.
 Only identifiers and fixed outcome codes belong here, never command output.
 """
 from contextlib import contextmanager
+import base64
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -19,6 +21,8 @@ def ident(value):
 class JobStore:
     ACTIVE_LIMIT = 1000
     TOTAL_LIMIT = 10000
+    PAGE_LIMIT = 100
+    TERMINAL = ('verified', 'failed', 'rolled_back', 'cancelled', 'abandoned')
 
     def __init__(self, path):
         self.path = Path(path)
@@ -140,11 +144,97 @@ class JobStore:
                 'SELECT ap,ordinal,state,deadline FROM targets WHERE job=? ORDER BY ordinal', (ident(job),))]
 
     def recent(self, archived=False):
+        return [{key: job[key] for key in ('id', 'kind', 'created')}
+                for job in self.page(archived=archived)['jobs']]
+
+    def page(self, archived=False, terminal='all', limit=20, cursor=None):
+        if type(archived) is not bool:
+            raise ValueError('Expected archived boolean')
+        if type(terminal) is not str or terminal not in ('all', 'terminal', 'unresolved'):
+            raise ValueError('Expected terminal filter: all, terminal or unresolved')
+        if type(limit) is not int or not 1 <= limit <= self.PAGE_LIMIT:
+            raise ValueError('Expected limit 1..100')
+        if cursor is not None and (type(cursor) is not str or not 1 <= len(cursor) <= 256):
+            raise ValueError('Invalid fleet cursor')
         with self.tx() as db:
-            return [dict(row) for row in db.execute(
-                '''SELECT id,kind,created FROM jobs WHERE
-                   (id IN (SELECT job FROM archives)) = ?
-                   ORDER BY created DESC,rowid DESC LIMIT 20''', (int(archived),))]
+            maximum = db.execute('SELECT COALESCE(MAX(rowid),0) FROM jobs').fetchone()[0]
+            ceiling, before = maximum, maximum + 1
+            if cursor is not None:
+                try:
+                    value = json.loads(base64.b64decode(cursor, altchars=b'-_', validate=True))
+                    if (type(value) is not list or len(value) != 5
+                            or type(value[0]) is not int or value[0] != 1
+                            or type(value[1]) is not bool or value[1] != archived
+                            or value[2] != terminal
+                            or type(value[3]) is not int or type(value[4]) is not int
+                            or not 0 <= value[3] <= maximum
+                            or not 1 <= value[4] <= value[3] + 1):
+                        raise ValueError()
+                    ceiling, before = value[3:]
+                except (ValueError, TypeError, UnicodeError):
+                    raise ValueError('Invalid fleet cursor') from None
+            clause = ''
+            if terminal != 'all':
+                clause = '''AND (EXISTS (SELECT 1 FROM targets WHERE job=j.id)
+                    AND NOT EXISTS (SELECT 1 FROM targets WHERE job=j.id AND
+                    state NOT IN ('verified','failed','rolled_back','cancelled','abandoned'))) = ?'''
+            params = [ceiling, before, int(archived)]
+            if clause:
+                params.append(int(terminal == 'terminal'))
+            rows = list(db.execute('''SELECT j.rowid AS sequence,j.id,j.kind,j.created,
+                a.archived,r.resolved,r.reason FROM jobs j
+                LEFT JOIN archives a ON a.job=j.id LEFT JOIN resolutions r ON r.job=j.id
+                WHERE j.rowid<=? AND j.rowid<? AND (a.job IS NOT NULL)=? ''' + clause +
+                ' ORDER BY j.rowid DESC LIMIT ?', (*params, limit + 1)))
+            more = len(rows) > limit
+            rows = rows[:limit]
+            jobs = []
+            for row in rows:
+                job = dict(row)
+                del job['sequence']
+                job['targets'] = [dict(t) for t in db.execute(
+                    'SELECT ap,ordinal,state,deadline FROM targets WHERE job=? ORDER BY ordinal',
+                    (job['id'],))]
+                jobs.append(job)
+            next_cursor = None
+            if more:
+                next_cursor = base64.urlsafe_b64encode(json.dumps(
+                    [1, archived, terminal, ceiling, rows[-1]['sequence']],
+                    separators=(',', ':')).encode()).decode()
+            current_cursor = base64.urlsafe_b64encode(json.dumps(
+                [1, archived, terminal, ceiling, before], separators=(',', ':')).encode()).decode()
+            return dict(jobs=jobs, cursor=current_cursor, next_cursor=next_cursor, limit=limit,
+                        archived=archived, terminal=terminal)
+
+    def capacity(self):
+        """Read-only maintenance preflight; never expire, archive or delete work.
+
+        Counts are journal-wide, not filtered by the visible history page.
+        Eligibility is informational, not authorization to discard evidence.
+        """
+        with self.tx() as db:
+            row = db.execute("""SELECT COUNT(*) AS total,
+                COALESCE(SUM(a.job IS NOT NULL),0) AS archived,
+                COALESCE(SUM(EXISTS(SELECT 1 FROM targets WHERE job=j.id)
+                    AND NOT EXISTS(SELECT 1 FROM targets WHERE job=j.id AND
+                    state NOT IN ('verified','failed','rolled_back','cancelled','abandoned'))),0) AS terminal,
+                COALESCE(SUM(a.job IS NOT NULL AND j.kind='diagnostic'
+                    AND EXISTS(SELECT 1 FROM targets WHERE job=j.id)
+                    AND NOT EXISTS(SELECT 1 FROM targets WHERE job=j.id AND
+                    state NOT IN ('verified','failed','rolled_back','cancelled','abandoned'))),0) AS maintenance_candidates
+                FROM jobs j LEFT JOIN archives a ON a.job=j.id""").fetchone()
+            result = dict(row)
+            result['active'] = result['total'] - result['archived']
+            result['unresolved'] = result['total'] - result['terminal']
+            result['active_limit'] = self.ACTIVE_LIMIT
+            result['total_limit'] = self.TOTAL_LIMIT
+            result['new_jobs_remaining'] = max(0, min(
+                self.ACTIVE_LIMIT - result['active'], self.TOTAL_LIMIT - result['total']))
+            result['blocked_by'] = ('total' if result['total'] >= self.TOTAL_LIMIT else
+                                    'active' if result['active'] >= self.ACTIVE_LIMIT else None)
+            result['near_limit'] = (result['active'] * 10 >= self.ACTIVE_LIMIT * 9 or
+                                    result['total'] * 10 >= self.TOTAL_LIMIT * 9)
+            return result
 
     def cancel_queued(self, job):
         # Running work is not cancelled or reported as stopped.
@@ -187,8 +277,7 @@ class JobStore:
             if not db.execute('SELECT 1 FROM jobs WHERE id=?', (job,)).fetchone():
                 raise ValueError('Unknown fleet job')
             states = [r[0] for r in db.execute('SELECT state FROM targets WHERE job=?', (job,))]
-            terminal = {'verified', 'failed', 'rolled_back', 'cancelled', 'abandoned'}
-            if not states or not set(states) <= terminal:
+            if not states or not set(states) <= set(self.TERMINAL):
                 raise ValueError('Unresolved work cannot be archived')
             db.execute('INSERT OR IGNORE INTO archives VALUES(?,?)',
                        (job, int(time.time() if now is None else now)))

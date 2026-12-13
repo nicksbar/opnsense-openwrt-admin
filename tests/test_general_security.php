@@ -16,6 +16,9 @@ namespace OPNsense\Core {
     }
 }
 namespace OPNsense\OpenWrtAdmin {
+    class RuntimeConfig {
+        public static function afterSave(array $result): array { return $result; }
+    }
     class Logger {
         public static function info($a, $b) {}
         public static function warning($a, $b) {}

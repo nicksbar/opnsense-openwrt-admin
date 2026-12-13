@@ -55,3 +55,5 @@ $(document).ready(function(){
 </div>
 {{ partial("layout_partials/base_dialog", ['fields':formDialogRouter,'id':formGridRouter['edit_dialog_id'],'label':lang._('AP connection details')]) }}
 {{ partial("OPNsense/OpenWrtAdmin/_logging_plan", ['logging_mode':'routers']) }}
+
+{{ partial("OPNsense/OpenWrtAdmin/_ssh_trust") }}

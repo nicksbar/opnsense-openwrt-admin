@@ -20,6 +20,10 @@ EXACT = {
     'etc/rc.syshook.d/start/90-openwrt-admin': 'usr/local/etc/rc.syshook.d/start/90-openwrt-admin',
     'etc/rc.syshook.d/stop/90-openwrt-admin': 'usr/local/etc/rc.syshook.d/stop/90-openwrt-admin',
 }
+for _name in ('+TARGETS', '+CHMOD', 'runtime.xml'):
+    _source = 'opnsense/service/templates/OPNsense/OpenWrtAdmin/' + _name
+    EXACT[_source] = 'usr/local/' + _source
+
 PREFIXES = tuple(MVC + kind + '/OPNsense/OpenWrtAdmin/'
                  for kind in ('controllers', 'library', 'models', 'views')) + (SCRIPTS,)
 EXECUTABLES = {SCRIPTS + 'brokerctl.sh', *[p for p in EXACT.values() if '/rc.' in p]}

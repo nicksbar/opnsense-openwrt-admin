@@ -24,6 +24,7 @@ import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
+from runtime_config import SNAPSHOT, read_root
 
 from ap_logs import APLogStore, CATEGORIES, normalize_ip
 from ap_log_adapter import import_batch, MAX_RECORD_BYTES
@@ -32,7 +33,7 @@ from ap_syslog_config import inventory_sources, ipv4
 DATA = Path('/var/db/openwrt-admin/ap-logging')
 SNIPPET = Path('/usr/local/etc/syslog-ng.conf.d/openwrtadmin-ap.conf')
 SYSLOG_CONFIG = Path('/usr/local/etc/syslog-ng.conf')
-CONFIG = Path('/conf/config.xml')
+CONFIG = SNAPSHOT
 SCRIPT = '/usr/local/opnsense/scripts/OPNsense/OpenWrtAdmin/ap_logging.py'
 PYTHON = '/usr/local/bin/python3'
 FIELDS = ('log_ip', 'log_port', 'log_proto', 'log_remote')
@@ -83,7 +84,7 @@ def state():
 
 
 def current_plan(settings):
-    root = ET.parse(CONFIG).getroot()
+    root = read_root(CONFIG)
     address = ipv4(root.findtext('./interfaces/lan/ipaddr', ''))
     mapping = inventory_sources(root)
     if address in {ip for peers in mapping.values() for ip in peers}: raise ValueError('receiver collision')
@@ -321,7 +322,7 @@ def status():
 
 def ap_router(ident):
     ident=str(uuid.UUID(ident))
-    root=ET.parse(CONFIG).getroot()
+    root=read_root(CONFIG)
     router=next((r for r in root.findall('./OPNsense/OpenWrtAdmin/routers/router') if r.get('uuid')==ident),None)
     if router is None: raise ValueError('AP not found')
     return root,router
@@ -342,7 +343,7 @@ def ssh(ident,script,response_limit=8192):
     if not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_-]{0,31}',username): raise ValueError('invalid SSH user')
     ref=router.findtext('ssh_key_ref','')
     known=Path('/var/db/openwrt-admin/known_hosts')
-    if not known.exists(): raise ValueError('poll AP first to establish SSH trust')
+    if not known.exists(): raise ValueError('Enroll and independently verify the AP SSH host key first')
     with tempfile.TemporaryDirectory(prefix='owa-log-ssh-') as tmp:
         if ref=='managed:openwrt-admin':
             key=Path(tmp)/'key'
@@ -353,7 +354,7 @@ def ssh(ident,script,response_limit=8192):
             if not key.is_absolute() or not key.is_file(): raise ValueError('missing SSH identity')
         else: raise ValueError('unsupported SSH identity')
         cmd=[ssh_binary(),'-F','/dev/null','-i',str(key),'-o','IdentityAgent=none','-o','IdentitiesOnly=yes',
-             '-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),
+             '-o','BatchMode=yes','-o','GlobalKnownHostsFile=/dev/null','-o','UpdateHostKeys=no','-o','VerifyHostKeyDNS=no','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),
              '-o','ConnectTimeout=5',username+'@'+address,'sh -s']
         result=subprocess.run(cmd,input=script,text=True,capture_output=True,timeout=20)
         if result.returncode: raise RuntimeError('AP SSH command failed; inspect reachability and key trust')

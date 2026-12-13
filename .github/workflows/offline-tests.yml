@@ -22,7 +22,7 @@ jobs:
       - name: Install test tools in disposable job container
         run: |
           apt-get update
-          apt-get install --yes --no-install-recommends python3 php-cli bash git ca-certificates
+          apt-get install --yes --no-install-recommends python3 python3-jinja2 php-cli php-xml bash git ca-certificates
       - name: Checkout reviewed source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -43,5 +43,6 @@ jobs:
         run: |
           find src -type f -name '*.php' -print0 |
             xargs -0 -r -n 1 php -l
+          php -l tests/native_boundary_acceptance.php
       - name: Fleet UI JavaScript syntax
         run: python3 scripts/check_ui_scripts.py

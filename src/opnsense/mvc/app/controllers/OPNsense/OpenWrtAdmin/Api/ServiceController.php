@@ -10,6 +10,7 @@ namespace OPNsense\OpenWrtAdmin\Api;
 
 use OPNsense\Base\ApiControllerBase;
 use OPNsense\Core\Backend;
+use OPNsense\Core\Config;
 use OPNsense\OpenWrtAdmin\BrokerClient;
 use OPNsense\OpenWrtAdmin\DhcpHelper;
 use OPNsense\OpenWrtAdmin\Logger;
@@ -17,6 +18,7 @@ use OPNsense\OpenWrtAdmin\Logger;
 class ServiceController extends ApiControllerBase
 {
     private ?array $dhcpHints = null;
+    private array $identitySources = [];
 
     private function brokerFailure(array $result, string $defaultMessage, bool $includeBackups = false): array
     {
@@ -40,56 +42,16 @@ class ServiceController extends ApiControllerBase
 
     private function parseDhcpLeaseHints(): array
     {
-        $maps = [
-            'by_mac' => [],
-            'by_address' => [],
-        ];
         $leasePath = '/var/dhcpd/var/db/dhcpd.leases';
         if (!is_file($leasePath) || !is_readable($leasePath)) {
-            return $maps;
+            throw new \RuntimeException('ISC leases unavailable');
         }
 
-        $contents = @file_get_contents($leasePath);
-        if (!is_string($contents) || $contents === '') {
-            return $maps;
+        $contents = @file_get_contents($leasePath, false, null, 0, 4 * 1024 * 1024 + 1);
+        if (!is_string($contents)) {
+            throw new \RuntimeException('ISC leases unreadable');
         }
-
-        if (!preg_match_all('/lease\s+([^\s]+)\s+\{(.*?)\n\}/s', $contents, $matches, PREG_SET_ORDER)) {
-            return $maps;
-        }
-
-        foreach ($matches as $match) {
-            $ipAddress = trim((string)$match[1]);
-            $body = (string)$match[2];
-            if (stripos($body, 'binding state active;') === false) {
-                continue;
-            }
-
-            if (!preg_match('/hardware ethernet\s+([0-9a-f:]{17});/i', $body, $macMatch)) {
-                continue;
-            }
-
-            $hostname = '';
-            if (preg_match('/client-hostname\s+"([^"]+)";/i', $body, $hostnameMatch)) {
-                $hostname = trim((string)$hostnameMatch[1]);
-            }
-
-            $entry = [
-                'hostname' => $hostname,
-                'description' => '',
-                'ip_address' => $ipAddress,
-            ];
-
-            $mac = strtolower(trim((string)$macMatch[1]));
-            if ($mac !== '') {
-                $maps['by_mac'][$mac] = $entry;
-            }
-            if ($ipAddress !== '') {
-                $maps['by_address'][strtolower($ipAddress)] = $entry;
-            }
-        }
-
-        return $maps;
+        return DhcpHelper::iscLeaseHints($contents);
     }
 
     private function getDhcpHints(): array
@@ -98,52 +60,118 @@ class ServiceController extends ApiControllerBase
             return $this->dhcpHints;
         }
 
-        // Start from active DHCP leases, then layer in static-map data from config.xml.
-        // Lease-derived values take priority for hostname; config-derived values take priority
-        // for description.  The first value seen for each field wins within each source.
-        $maps = $this->parseDhcpLeaseHints();
-        // Same read-only configd action used by OPNsense's Kea leases UI.
+        $maps = ['by_mac' => []];
+        $checkedAt = time();
         try {
-            $kea = DhcpHelper::keaLeaseHints((string)(new Backend())->configdpRun('kea list leases4'));
-            foreach (['by_mac', 'by_address'] as $key) {
-                $maps[$key] = array_replace($maps[$key], $kea[$key]);
+            $config = Config::getInstance()->object();
+            if (!$config instanceof \SimpleXMLElement) {
+                throw new \UnexpectedValueException('Invalid DHCP configuration');
             }
+            $enabled = DhcpHelper::configuredSources($config);
         } catch (\Throwable $error) {
-            // Missing/disabled Kea must not hide wireless clients or legacy DHCP hints.
-            Logger::warning('ui.clients.kea_unavailable', ['reason' => 'lease_lookup_failed']);
+            $this->identitySources[] = ['source' => 'configuration', 'status' => 'error',
+                'reason' => 'configuration_unavailable', 'checked_at' => $checkedAt];
+            Logger::warning('ui.clients.identity_unavailable', ['source' => 'configuration',
+                'reason' => 'configuration_unavailable']);
+            return $this->dhcpHints = $maps;
         }
-
-        foreach (DhcpHelper::staticMapsByMac() as $mac => $entry) {
-            if ($mac !== '') {
-                $existing = $maps['by_mac'][$mac] ?? ['hostname' => '', 'description' => '', 'ip_address' => ''];
-                $maps['by_mac'][$mac] = [
-                    'hostname'    => $existing['hostname']    !== '' ? $existing['hostname']    : $entry['hostname'],
-                    'description' => $entry['description']    !== '' ? $entry['description']    : $existing['description'],
-                    'ip_address'  => $existing['ip_address']  !== '' ? $existing['ip_address']  : $entry['ip_address'],
-                    'source' => $existing['source'] ?? 'static_map',
-                    'lease_expires_at' => $existing['lease_expires_at'] ?? null,
-                ];
+        $conflicts = [];
+        foreach (['kea', 'isc', 'dnsmasq'] as $source) {
+            if (!in_array($source, $enabled, true)) {
+                $this->identitySources[] = ['source' => $source, 'status' => 'disabled',
+                    'reason' => 'not_configured', 'checked_at' => $checkedAt];
+                continue;
             }
-
-            $address = strtolower($entry['ip_address']);
-            if ($address !== '') {
-                $existing = $maps['by_address'][$address] ?? [
-                    'hostname' => '', 'description' => '', 'ip_address' => $entry['ip_address'],
-                ];
-                $maps['by_address'][$address] = [
-                    'hostname'    => $existing['hostname']    !== '' ? $existing['hostname']    : $entry['hostname'],
-                    'description' => $entry['description']    !== '' ? $entry['description']    : $existing['description'],
-                    'ip_address'  => $entry['ip_address'],
-                ];
+            try {
+                if ($source === 'isc') {
+                    $hints = $this->parseDhcpLeaseHints();
+                } elseif ($source === 'kea') {
+                    $hints = DhcpHelper::keaLeaseHints((string)(new Backend())->configdpRun('kea list leases4'), $checkedAt);
+                } else {
+                    $hints = DhcpHelper::dnsmasqLeaseHints((string)(new Backend())->configdpRun('dnsmasq list leases'), $checkedAt);
+                }
+                $partial = $hints['rejected_records'] > 0;
+                $this->identitySources[] = ['source' => $source, 'status' => $partial ? 'partial' : 'ok',
+                    'reason' => $partial ? 'invalid_records' : 'lookup_complete', 'checked_at' => $checkedAt];
+                if ($partial) {
+                    Logger::warning('ui.clients.identity_partial', ['source' => $source, 'reason' => 'invalid_records']);
+                }
+                foreach ($hints['by_mac'] as $mac => $entry) {
+                    if (isset($conflicts[$mac])) {
+                        continue;
+                    }
+                    $prior = $maps['by_mac'][$mac] ?? null;
+                    if ($prior !== null && ($prior['ip_address'] !== $entry['ip_address']
+                        || ($prior['hostname'] !== '' && $entry['hostname'] !== ''
+                            && $prior['hostname'] !== $entry['hostname']))) {
+                        unset($maps['by_mac'][$mac]);
+                        $conflicts[$mac] = true;
+                        continue;
+                    }
+                    if ($prior === null || ($prior['hostname'] === '' && $entry['hostname'] !== '')) {
+                        $maps['by_mac'][$mac] = $entry;
+                    }
+                }
+            } catch (\Throwable $error) {
+                $this->identitySources[] = ['source' => $source, 'status' => 'error',
+                    'reason' => 'lease_lookup_failed', 'checked_at' => $checkedAt];
+                Logger::warning('ui.clients.identity_unavailable', ['source' => $source, 'reason' => 'lease_lookup_failed']);
             }
         }
-
-        $this->dhcpHints = $maps;
-        return $maps;
+        try {
+            $static = DhcpHelper::staticHints($config);
+        } catch (\InvalidArgumentException $error) {
+            $static = ['by_mac' => [], 'rejected_records' => 1];
+            Logger::warning('ui.clients.identity_unavailable', ['source' => 'static_configuration',
+                'reason' => 'configuration_limit']);
+        }
+        foreach ($maps['by_mac'] as &$entry) {
+            $entry['hostname_source'] = $entry['hostname'] !== '' ? $entry['source'] : 'unknown';
+            $entry['ip_address_source'] = $entry['source'];
+            $entry['description_source'] = 'unknown';
+        }
+        unset($entry);
+        foreach ($static['by_mac'] as $mac => $entry) {
+            if (isset($conflicts[$mac])) {
+                continue;
+            }
+            $prior = $maps['by_mac'][$mac] ?? null;
+            if ($prior !== null && $entry['ip_address'] !== '' && $prior['ip_address'] !== $entry['ip_address']) {
+                $static['rejected_records']++;
+                continue;
+            }
+            $combined = $prior ?? $entry;
+            foreach (['hostname', 'description', 'ip_address'] as $field) {
+                if ($prior === null || ($combined[$field] === '' && $entry[$field] !== '')) {
+                    $combined[$field] = $entry[$field];
+                    $combined[$field . '_source'] = $entry[$field] !== '' ? $entry['source'] : 'unknown';
+                }
+            }
+            $maps['by_mac'][$mac] = $combined;
+        }
+        $staticPartial = $static['rejected_records'] > 0;
+        $this->identitySources[] = ['source' => 'static_configuration', 'status' => $staticPartial ? 'partial' : 'ok',
+            'reason' => $staticPartial ? 'invalid_or_conflicting_records' : 'lookup_complete', 'checked_at' => $checkedAt];
+        if ($staticPartial || $conflicts) {
+            $this->identitySources[] = ['source' => 'identity_merge', 'status' => 'partial',
+                'reason' => 'invalid_or_conflicting_records', 'checked_at' => $checkedAt];
+            Logger::warning('ui.clients.identity_partial', ['source' => 'identity_merge',
+                'reason' => 'invalid_or_conflicting_records']);
+        }
+        foreach ($maps['by_mac'] as &$entry) {
+            $entry['source'] = $entry['hostname'] !== '' ? $entry['hostname_source']
+                : ($entry['description'] !== '' ? $entry['description_source'] : $entry['ip_address_source']);
+            $entry['checked_at'] = $checkedAt;
+        }
+        unset($entry);
+        return $this->dhcpHints = $maps;
     }
 
     public function startAction()
     {
+        if (!$this->request->isPost()) {
+            return ['status' => 'error', 'message' => 'POST required'];
+        }
         $status = trim((new Backend())->configdRun('openwrtadmin start'));
         Logger::info('ui.service.start', ['status' => $status]);
         return ['status' => $status];
@@ -151,6 +179,9 @@ class ServiceController extends ApiControllerBase
 
     public function stopAction()
     {
+        if (!$this->request->isPost()) {
+            return ['status' => 'error', 'message' => 'POST required'];
+        }
         $status = trim((new Backend())->configdRun('openwrtadmin stop'));
         Logger::info('ui.service.stop', ['status' => $status]);
         return ['status' => $status];
@@ -158,6 +189,9 @@ class ServiceController extends ApiControllerBase
 
     public function restartAction()
     {
+        if (!$this->request->isPost()) {
+            return ['status' => 'error', 'message' => 'POST required'];
+        }
         $status = trim((new Backend())->configdRun('openwrtadmin restart'));
         Logger::info('ui.service.restart', ['status' => $status]);
         return ['status' => $status];
@@ -175,6 +209,9 @@ class ServiceController extends ApiControllerBase
 
     public function pollNowAction()
     {
+        if (!$this->request->isPost()) {
+            return ['status' => 'error', 'message' => 'POST required'];
+        }
         $result = (new BrokerClient())->pollNow();
         Logger::info('ui.poll_now', [
             'ok' => $result['ok'] ?? false,
@@ -193,7 +230,8 @@ class ServiceController extends ApiControllerBase
     public function clientsAction()
     {
         $result = (new BrokerClient())->clients();
-        if (empty($result['body']) || !is_array($result['body'])) {
+        if (empty($result['body']) || !is_array($result['body'])
+            || ($result['body']['status'] ?? 'ok') !== 'ok') {
             return $this->brokerFailure($result, 'Broker request failed.');
         }
 
@@ -224,6 +262,10 @@ class ServiceController extends ApiControllerBase
                     'mac' => $mac,
                     'hostname' => $hostnameGuess,
                     'identity_source' => $dhcpHint['source'] ?? ($dhcpHint ? 'dhcp' : 'unknown'),
+                    'hostname_source' => $dhcpHint['hostname_source'] ?? 'unknown',
+                    'description_source' => $dhcpHint['description_source'] ?? 'unknown',
+                    'ip_address_source' => $ipAddress !== '' ? 'ap_observation' : ($dhcpHint['ip_address_source'] ?? 'unknown'),
+                    'identity_checked_at' => $dhcpHint['checked_at'] ?? null,
                     'lease_expires_at' => $dhcpHint['lease_expires_at'] ?? null,
                     'description_guess' => trim((string)($dhcpHint['description'] ?? '')),
                     'ip_address' => $ipAddress !== '' ? $ipAddress : trim((string)($dhcpHint['ip_address'] ?? '')),
@@ -279,6 +321,7 @@ class ServiceController extends ApiControllerBase
         return [
             'status' => 'ok',
             'clients' => $clients,
+            'identity_sources' => $this->identitySources,
         ];
     }
 

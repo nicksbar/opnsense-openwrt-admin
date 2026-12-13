@@ -13,6 +13,7 @@ use OPNsense\Core\Backend;
 use OPNsense\OpenWrtAdmin\BrokerClient;
 use OPNsense\OpenWrtAdmin\DhcpHelper;
 use OPNsense\OpenWrtAdmin\Logger;
+use OPNsense\OpenWrtAdmin\RuntimeConfig;
 use OPNsense\OpenWrtAdmin\SshKeyStore;
 
 class SettingsController extends ApiMutableModelControllerBase
@@ -127,6 +128,7 @@ class SettingsController extends ApiMutableModelControllerBase
 
     private function reconcileLogging(array $result): array
     {
+        $result = RuntimeConfig::afterSave($result);
         if (($result['result'] ?? null) === 'saved' || ($result['result'] ?? null) === 'deleted') {
             try {
                 $reply = json_decode((string)(new Backend())->configdRun('openwrtadmin logging-reconcile'), true);

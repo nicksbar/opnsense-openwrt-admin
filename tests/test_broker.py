@@ -24,7 +24,9 @@ class BrokerStateTestCase(unittest.TestCase):
         self.tempdir = tempfile.TemporaryDirectory()
         base = Path(self.tempdir.name)
         config_xml = base / "config.xml"
-        config_xml.write_text("<config/>", encoding="utf-8")
+        base.chmod(0o700)
+        config_xml.write_text('<opnsense runtime_schema="1"><OPNsense><OpenWrtAdmin><settings/><routers/></OpenWrtAdmin></OPNsense></opnsense>', encoding="utf-8")
+        config_xml.chmod(0o600)
         self.state = self.module.BrokerState(
             data_dir=base / "data",
             config_xml_path=config_xml,
@@ -33,6 +35,34 @@ class BrokerStateTestCase(unittest.TestCase):
     def tearDown(self):
         self.state.close()
         self.tempdir.cleanup()
+
+    def test_telemetry_storage_private_on_creation_and_existing_upgrade(self):
+        import os
+        self.assertEqual(self.state._data_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.state._key_dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.state._db_path.stat().st_mode & 0o777, 0o600)
+        self.state._db_path.chmod(0o644)
+        with self.state._db_context() as conn:
+            conn.execute("SELECT 1")
+        self.assertEqual(self.state._db_path.stat().st_mode & 0o777, 0o600)
+        for suffix in ("-wal", "-shm"):
+            path = Path(str(self.state._db_path) + suffix)
+            if path.exists():
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+
+    def test_telemetry_database_rejects_symlink_and_hardlink(self):
+        import os
+        target = self.state._data_dir / "decoy"
+        target.write_text("not a database")
+        self.state._db_path.unlink()
+        self.state._db_path.symlink_to(target)
+        with self.assertRaises(OSError):
+            self.state._db()
+        self.state._db_path.unlink()
+        os.link(target, self.state._db_path)
+        with self.assertRaises(PermissionError):
+            self.state._db()
+        self.assertEqual(target.read_text(), "not a database")
 
     def test_roaming_baseline_is_blocked_without_credentials_or_ssh(self):
         router = {"router_uuid": "router-1", "address": "192.0.2.10"}

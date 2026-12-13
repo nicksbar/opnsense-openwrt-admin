@@ -6,13 +6,14 @@ import os
 import re
 import signal
 import sqlite3
+import stat
 import subprocess
 import syslog
 import threading
 import time
 import traceback
 import urllib.parse
-import xml.etree.ElementTree as ET
+from runtime_config import SNAPSHOT, read_root
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -25,11 +26,11 @@ BROKER_PORT = 9783
 
 # Default paths — overridden via BrokerState constructor in tests.
 DATA_DIR = Path("/var/db/openwrt-admin")
-CONFIG_XML_PATH = Path("/conf/config.xml")
+CONFIG_XML_PATH = SNAPSHOT
 
 LOG_PREFIX = "[openwrt-admind]"
 
-# Tunable defaults — all overridden at runtime by values in config.xml settings.
+# Tunable defaults — all overridden at runtime by values in the generated runtime snapshot.
 DEFAULT_POLL_INTERVAL_SECONDS = 60
 DEFAULT_SSH_CONNECT_TIMEOUT_SECONDS = 5
 DEFAULT_SSH_COMMAND_TIMEOUT_SECONDS = 15
@@ -238,7 +239,7 @@ class BrokerState:
         self._init_db()
 
     def _load_tuning(self):
-        """Read tunable values from config.xml; fall back to defaults if absent or invalid."""
+        """Read tunable values from the private runtime snapshot; fall back to defaults if absent or invalid."""
         try:
             config = self.load_config()
             s = config.get("settings", {})
@@ -264,14 +265,25 @@ class BrokerState:
             self._stats_retention_days = DEFAULT_STATS_RETENTION_DAYS
 
     def _ensure_paths(self):
-        self._data_dir.mkdir(parents=True, exist_ok=True)
-        self._key_dir.mkdir(parents=True, exist_ok=True)
-        self._control_socket_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self._control_socket_dir, 0o700)
+        for directory in (self._data_dir, self._key_dir, self._control_socket_dir):
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                raise PermissionError("Unsafe broker storage directory")
+            os.chmod(directory, 0o700)
         self._known_hosts_path.touch(mode=0o600, exist_ok=True)
         os.chmod(self._known_hosts_path, 0o600)
 
     def _db(self):
+        # Exclusive creation avoids the default umask exposing a new telemetry DB.
+        fd = os.open(self._db_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+                raise PermissionError("Unsafe telemetry database")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
         conn = sqlite3.connect(self._db_path)
         # WAL mode is a database-level setting; setting it once at startup is
         # enough, but it is idempotent so this is safe on every connection.
@@ -460,8 +472,7 @@ class BrokerState:
             conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}")
 
     def load_config(self):
-        tree = ET.parse(self._config_xml_path)
-        root = tree.getroot()
+        root = read_root(self._config_xml_path)
         opnsense = root.find("./OPNsense")
         app = opnsense.find("./OpenWrtAdmin") if opnsense is not None else None
         if app is None:
@@ -854,17 +865,23 @@ class BrokerState:
         return [item for item in associations if item["client_mac"]]
 
     def control_socket_path(self, address, private_key, username="root"):
-        digest = hashlib.sha1(f"{username}@{address}|{private_key}".encode("utf-8")).hexdigest()[:20]
+        from ssh_trust import read_private
+        epoch = hashlib.sha256(read_private(self._known_hosts_path)).hexdigest()
+        digest = hashlib.sha256(f"{username}@{address}|{private_key}|{epoch}".encode("utf-8")).hexdigest()[:20]
         return self._control_socket_dir / f"cm-{digest}"
 
     def ssh_base_command(self, address, private_key, control_path, username="root"):
-        # StrictHostKeyChecking=accept-new implements a TOFU (trust-on-first-use) model.
-        # New host keys are accepted silently; changed keys are rejected.  This is a
-        # deliberate design choice for managed AP fleets where physical access controls
-        # the risk.  Operators who require strict verification should pre-populate the
-        # known_hosts file.
+        # Native OpenSSH strict verification; enrollment is an explicit UI action.
+        # Control socket names include the trust revision, so rotation cannot reuse
+        # a session authenticated against the previous trust file.
         return [
             "ssh",
+            "-F", "/dev/null",
+            "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "UpdateHostKeys=no",
+            "-o", "VerifyHostKeyDNS=no",
+            "-o", "IdentityAgent=none",
+            "-o", "IdentitiesOnly=yes",
             "-i",
             private_key,
             "-o",
@@ -888,7 +905,7 @@ class BrokerState:
             "-o",
             f"UserKnownHostsFile={self._known_hosts_path}",
             "-o",
-            "StrictHostKeyChecking=accept-new",
+            "StrictHostKeyChecking=yes",
             "-o",
             "ControlMaster=auto",
             "-o",
@@ -1921,7 +1938,7 @@ class BrokerState:
             running = self.current_poll is not None and self.current_poll.is_alive()
             return {
                 "status": "ok",
-                "listening": f"{BROKER_HOST}:{BROKER_PORT}",
+                "listening": "private-unix",
                 "poll_running": running,
                 "last_poll_started": self.last_poll_started,
                 "last_poll_finished": self.last_poll_finished,
@@ -2105,6 +2122,29 @@ class BrokerHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         return
 
+    def _internal_request(self, post=False):
+        # Defense in depth, not local-process authentication. Never expose this
+        # privileged listener through a reverse proxy or a non-loopback binding.
+        hosts = self.headers.get_all("Host", [])
+        allowed = {f"127.0.0.1:{BROKER_PORT}", f"localhost:{BROKER_PORT}"}
+        if (len(hosts) != 1 or hosts[0] not in allowed
+                or "Origin" in self.headers
+                or any(name.lower().startswith("sec-fetch-") for name in self.headers)):
+            self._send(403, {"status": "error", "message": "Internal requests only."})
+            return False
+        if post:
+            lengths = self.headers.get_all("Content-Length", [])
+            if ("Transfer-Encoding" in self.headers or len(lengths) > 1
+                    or (lengths and not lengths[0].isascii())
+                    or (lengths and not lengths[0].isdigit())):
+                self._send(400, {"status": "error", "message": "Invalid request framing."})
+                return False
+            types = self.headers.get_all("Content-Type", [])
+            if len(types) != 1 or types[0].split(";", 1)[0].strip().lower() != "application/json":
+                self._send(415, {"status": "error", "message": "JSON content type required."})
+                return False
+        return True
+
     def _read_json_body(self):
         """Read and parse the JSON request body. Sends a 400 and returns None on error."""
         try:
@@ -2124,6 +2164,11 @@ class BrokerHandler(BaseHTTPRequestHandler):
             return None
 
     def do_GET(self):
+        if not self._internal_request():
+            return
+        self.route_GET()
+
+    def route_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)
         if parsed.path == "/v1/status":
@@ -2155,14 +2200,18 @@ class BrokerHandler(BaseHTTPRequestHandler):
             self._send(404, {"status": "error", "message": "Not found"})
 
     def do_POST(self):
+        if not self._internal_request(post=True):
+            return
+        self.route_POST()
+
+    def route_POST(self):
         parsed = urllib.parse.urlparse(self.path)
+        payload = self._read_json_body()
+        if payload is None:
+            return
         if parsed.path == "/v1/poll-now":
             accepted = STATE.trigger_poll()
             self._send(200, {"status": "ok", "accepted": accepted})
-            return
-
-        payload = self._read_json_body()
-        if payload is None:
             return
 
         if parsed.path == "/v1/policy":
@@ -2219,11 +2268,34 @@ class BrokerHandler(BaseHTTPRequestHandler):
 
 def main():
     global STATE
+    from worker_management import lock_runtime
+    runtime_lock = lock_runtime()
     STATE = BrokerState()
     scheduler_thread = threading.Thread(target=STATE.scheduler, daemon=True)
     scheduler_thread.start()
 
-    httpd = BrokerHTTPServer((BROKER_HOST, BROKER_PORT), BrokerHandler)
+    from worker_management import Server
+    from worker_ipc import StatusServer, SOCKET_PATH
+    # In-process route reuse preserves validation/quarantine, without HTTP input.
+    def dispatch(request):
+        class Request(BrokerHandler):
+            def __init__(self):
+                self.path = request['path']
+                self.reply = None
+            def _read_json_body(self):
+                return request['payload']
+            def _send(self, status, body):
+                self.reply = {'ok': 200 <= status < 300, 'status': status,
+                              'body': body, 'timed_out': False, 'error': None}
+        handler = Request()
+        if request['method'] == 'GET':
+            handler.route_GET()
+        else:
+            handler.route_POST()
+        return handler.reply
+    httpd = Server(dispatch)
+    status_server = StatusServer(SOCKET_PATH, STATE.status_payload)
+    threading.Thread(target=status_server.serve_forever, daemon=True).start()
 
     def shutdown_handler(signum, frame):
         STATE.shutdown_event.set()
@@ -2232,13 +2304,15 @@ def main():
     signal.signal(signal.SIGTERM, shutdown_handler)
     signal.signal(signal.SIGINT, shutdown_handler)
 
-    log_event(syslog.LOG_INFO, "broker.started", host=BROKER_HOST, port=BROKER_PORT)
-    print(f"{LOG_PREFIX} listening on {BROKER_HOST}:{BROKER_PORT}", flush=True)
+    log_event(syslog.LOG_INFO, "broker.started", transport="private-unix")
+    print(f"{LOG_PREFIX} private worker ready", flush=True)
     try:
         httpd.serve_forever()
     finally:
         log_event(syslog.LOG_INFO, "broker.stopped")
         httpd.server_close()
+        status_server.shutdown()
+        status_server.server_close()
         STATE.close()
 
 

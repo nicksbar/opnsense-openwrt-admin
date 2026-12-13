@@ -117,7 +117,11 @@ def deploy(payload, expected, root, backup, service, *, allowed_paths=None, allo
                 p=release.checked_path(root,rec['path'])
                 if (digest(p.read_bytes()) if p.exists() else None)!=rec['old_hash']: raise ValueError('installed drift')
             for rec in records:
-                replace(release.checked_path(root,rec['path']),payload[rec['path']],rec['mode'],rec['uid'],rec['gid'])
+                target = release.checked_path(root,rec['path'])
+                target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+                # Recheck after creating only allowlisted destination parents.
+                target = release.checked_path(root,rec['path'])
+                replace(target,payload[rec['path']],rec['mode'],rec['uid'],rec['gid'])
                 installed.append(rec)
             expire_views(root,backup,views)
             expire_menu(root,backup)
@@ -155,6 +159,11 @@ class LiveService:
                 p=Path(tmp)/(str(i)+Path(name).suffix);p.write_bytes(data)
                 if name.endswith('.php'):subprocess.run(['/usr/local/bin/php','-l',str(p)],check=True,capture_output=True)
                 elif name.endswith('.py'):compile(data,name,'exec')
+                elif name == 'usr/local/opnsense/service/templates/OPNsense/OpenWrtAdmin/runtime.xml':
+                    # Native templates are Jinja source, not rendered XML.
+                    # Rendering/schema acceptance is enforced by runtime_config.
+                    from jinja2 import Environment
+                    Environment().parse(data.decode('utf-8'))
                 elif name.endswith('.xml'):
                     import xml.etree.ElementTree as ET
                     ET.fromstring(data)

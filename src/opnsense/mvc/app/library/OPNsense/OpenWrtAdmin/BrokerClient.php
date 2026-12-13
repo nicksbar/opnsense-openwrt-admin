@@ -10,7 +10,6 @@ namespace OPNsense\OpenWrtAdmin;
 
 class BrokerClient
 {
-    private const BASE_URL = 'http://127.0.0.1:9783';
     private const DEFAULT_TIMEOUT = 2.0;
     private const ACTION_TIMEOUT = 15.0;
     private const SYNC_TIMEOUT = 45.0;
@@ -18,102 +17,54 @@ class BrokerClient
 
     private function request(string $method, string $path, ?array $payload = null, ?float $timeout = null): array
     {
-        $url = self::BASE_URL . $path;
-        $headers = ['Content-Type: application/json'];
-        $timeout = $timeout ?? self::DEFAULT_TIMEOUT;
-
-        if (function_exists('curl_init')) {
-            $ch = curl_init($url);
-            if ($ch === false) {
-                return [
-                    'ok' => false,
-                    'status' => 0,
-                    'body' => null,
-                    'timed_out' => false,
-                    'error' => 'Unable to initialize cURL.',
-                ];
+        $failure = ['ok' => false, 'status' => 0, 'body' => null,
+            'timed_out' => false, 'error' => 'Worker unavailable; inspect job status before retrying.'];
+        $file = null;
+        try {
+            $id = bin2hex(random_bytes(16));
+            $file = '/var/run/openwrtadmin-requests/' . $id;
+            $raw = json_encode(['version' => 1, 'method' => $method, 'path' => $path,
+                'payload' => $method === 'POST' ? (object)($payload ?? []) : null], JSON_THROW_ON_ERROR);
+            if (strlen($raw) > 1048576) {
+                return $failure;
             }
-
-            curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
-            curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-            curl_setopt($ch, CURLOPT_TIMEOUT_MS, (int)($timeout * 1000));
-            curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-
-            if ($payload !== null) {
-                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($payload));
+            $oldMask = umask(0077);
+            try {
+                $stream = @fopen($file, 'x');
+            } finally {
+                umask($oldMask);
             }
-
-            $body = curl_exec($ch);
-            $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-            $curlError = curl_error($ch);
-            $curlErrno = curl_errno($ch);
-            curl_close($ch);
-
-            if (!is_string($body) || $body === false) {
-                return [
-                    'ok' => false,
-                    'status' => $status,
-                    'body' => null,
-                    'timed_out' => $curlErrno === CURLE_OPERATION_TIMEDOUT,
-                    'error' => $curlError !== '' ? $curlError : null,
-                ];
+            if ($stream === false) {
+                return $failure;
             }
-
-            $decoded = json_decode($body, true);
-            return [
-                'ok' => $status >= 200 && $status < 300 && is_array($decoded),
-                'status' => $status,
-                'body' => is_array($decoded) ? $decoded : null,
-                'timed_out' => false,
-                'error' => null,
-            ];
+            try {
+                if (fwrite($stream, $raw) !== strlen($raw) || !fflush($stream)) {
+                    return $failure;
+                }
+            } finally {
+                fclose($stream);
+            }
+            // Only an opaque random identifier enters configd argv/logging.
+            $raw = (new \OPNsense\Core\Backend())->configdpRun(
+                'openwrtadmin management', [$id], false, 190, 2
+            );
+            if (!is_string($raw) || strlen($raw) > 16777216) {
+                return $failure;
+            }
+            $reply = json_decode($raw, true, 128, JSON_THROW_ON_ERROR);
+            if (!is_array($reply) || !is_bool($reply['ok'] ?? null) ||
+                !is_int($reply['status'] ?? null) || !array_key_exists('body', $reply) ||
+                !is_bool($reply['timed_out'] ?? null)) {
+                return $failure;
+            }
+            return $reply;
+        } catch (\Throwable $exception) {
+            return $failure;
+        } finally {
+            if ($file !== null && file_exists($file)) {
+                @unlink($file);
+            }
         }
-
-        $options = [
-                'http' => [
-                    'method' => $method,
-                    'ignore_errors' => true,
-                    'timeout' => $timeout,
-                    'header' => implode("\r\n", $headers) . "\r\n",
-                ],
-            ];
-
-        if ($payload !== null) {
-            $options['http']['content'] = json_encode($payload);
-        }
-
-        $context = stream_context_create($options);
-        $lastError = null;
-        set_error_handler(static function (int $errno, string $errstr) use (&$lastError) {
-            $lastError = $errstr;
-            return true;
-        });
-        $body = @file_get_contents($url, false, $context);
-        restore_error_handler();
-        if ($body === false) {
-            $timedOut = $lastError !== null && stripos($lastError, 'timed out') !== false;
-            return [
-                'ok' => false,
-                'status' => 0,
-                'body' => null,
-                'timed_out' => $timedOut,
-                'error' => $lastError,
-            ];
-        }
-
-        $status = 0;
-        if (!empty($http_response_header[0]) && preg_match('#\s(\d{3})\s#', $http_response_header[0], $matches)) {
-            $status = (int)$matches[1];
-        }
-
-        $decoded = json_decode($body, true);
-        return [
-            'ok' => $status >= 200 && $status < 300 && is_array($decoded),
-            'status' => $status,
-            'body' => is_array($decoded) ? $decoded : null,
-            'timed_out' => false,
-            'error' => null,
-        ];
     }
 
     public function status(): array
@@ -189,7 +140,7 @@ class BrokerClient
 
     public function policy(string $action, array $data = []): array
     {
-        // Private loopback JSON body, never configd argv or UI log payloads.
+        // Private request spool; never put policy payloads in argv or logs.
         return $this->request('POST', '/v1/policy', ['action'=>$action,'data'=>(object)$data], 180.0);
     }
 

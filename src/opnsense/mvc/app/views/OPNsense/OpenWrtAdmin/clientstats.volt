@@ -26,6 +26,23 @@
         var statusLine = $("#openwrtAdminClientStatsStatus");
         var summaryLine = $("#openwrtAdminClientStatsSummary");
         var brokerBanner = "#openwrtAdminClientStatsBrokerBanner";
+        var searchInput = $("#openwrtAdminClientStatsSearch");
+        var currentClients = [];
+        var identityStatus = $("#openwrtAdminClientStatsIdentityStatus");
+        searchInput.prop("disabled", true);
+
+        function matchesSearch(client, query) {
+            var fields = [client.mac, client.hostname, client.ip_address,
+                client.description_guess, client.identity_source];
+            (Array.isArray(client.associations) ? client.associations : []).forEach(function(association) {
+                fields.push(association.ap_hostname, association.ap_address,
+                    association.network_name, association.radio_name);
+            });
+            return fields.some(function(value) {
+                return value !== null && value !== undefined &&
+                    String(value).toLowerCase().indexOf(query) !== -1;
+            });
+        }
 
         function formatSignal(signal) {
             if (signal === null || signal === undefined || signal === "") {
@@ -95,6 +112,10 @@
         function renderRows(clients) {
             tbody.empty();
             summaryLine.text("");
+            var query = String(searchInput.val() || "").trim().toLowerCase();
+            var visibleClients = query ? clients.filter(function(client) {
+                return matchesSearch(client, query);
+            }) : clients;
 
             if (!clients.length) {
                 summaryLine.text("{{ lang._('No clients are currently associated with any managed AP.') }}");
@@ -110,9 +131,19 @@
                 return;
             }
 
-            summaryLine.text(clients.length + " {{ lang._('clients currently visible across the AP fleet.') }}");
+            summaryLine.text(query
+                ? visibleClients.length + " {{ lang._('of') }} " + clients.length + " {{ lang._('clients match the text filter.') }}"
+                : clients.length + " {{ lang._('clients currently visible across the AP fleet.') }}");
+            if (!visibleClients.length) {
+                tbody.append($("<tr>").append($("<td>", {
+                    colspan: 6,
+                    class: "text-center text-muted",
+                    text: "{{ lang._('No clients match the text filter.') }}"
+                })));
+                return;
+            }
 
-            clients.forEach(function(client) {
+            visibleClients.forEach(function(client) {
                 var hostname = client.hostname || "---";
                 var ipAddress = client.ip_address || "---";
                 var description = client.description_guess || "---";
@@ -131,7 +162,10 @@
                             $("<div>", {class: "small text-muted"}).text(
                                 "Lease/identity source: " + (client.identity_source || "unknown") +
                                 (client.lease_expires_at ? " · lease expires " +
-                                    new Date(client.lease_expires_at * 1000).toLocaleString() : "")
+                                    new Date(client.lease_expires_at * 1000).toLocaleString() : "") +
+                                " · IP source: " + (client.ip_address_source || "unknown") +
+                                (client.identity_checked_at ? " · checked " +
+                                    new Date(client.identity_checked_at * 1000).toLocaleTimeString() : "")
                             )
                         ))
                         .append($("<td>").text(ipAddress))
@@ -148,11 +182,27 @@
         function refreshClientStats() {
             openwrtAdminUpdateBrokerBanner(brokerBanner);
             ajaxCall("/api/openwrtadmin/service/clients/", {}, function(data) {
-                renderRows(Array.isArray(data.clients) ? data.clients : []);
+                if (!data || data.status !== "ok" || !Array.isArray(data.clients)) {
+                    statusLine.text("{{ lang._('Client refresh failed. Displayed data may be stale.') }}");
+                    return;
+                }
+                currentClients = data.clients;
+                var sourceIssues = (Array.isArray(data.identity_sources) ? data.identity_sources : []).filter(function(source) {
+                    return source.status === "error" || source.status === "partial";
+                });
+                identityStatus.text(sourceIssues.length
+                    ? "{{ lang._('Identity hints incomplete; associations remain visible:') }} " +
+                        sourceIssues.map(function(source) { return source.source + " (" + source.reason + ")"; }).join(", ")
+                    : "");
+                searchInput.prop("disabled", false);
+                renderRows(currentClients);
                 statusLine.text("{{ lang._('Updated') }} " + new Date().toLocaleTimeString());
             });
         }
 
+        searchInput.on("input", function() {
+            renderRows(currentClients);
+        });
         refreshClientStats();
         window.setInterval(refreshClientStats, 10000);
     });
@@ -170,7 +220,15 @@
                     </div>
                 </div>
                 <div class="box-body">
+                    <div class="form-group">
+                        <label for="openwrtAdminClientStatsSearch">{{ lang._('Filter clients') }}</label>
+                        <input type="search" id="openwrtAdminClientStatsSearch" class="form-control"
+                            aria-describedby="openwrtAdminClientStatsSearchHelp"
+                            placeholder="{{ lang._('Hostname, MAC, IP, description, AP or network') }}">
+                        <span class="help-block" id="openwrtAdminClientStatsSearchHelp">{{ lang._('Case-insensitive literal text search. The filter stays active during refresh.') }}</span>
+                    </div>
                     <div class="openwrt-admin-client-summary" id="openwrtAdminClientStatsSummary"></div>
+                    <p class="text-warning" id="openwrtAdminClientStatsIdentityStatus" role="status" aria-live="polite"></p>
                     <div class="table-responsive">
                     <table class="table table-striped table-hover">
                         <thead>

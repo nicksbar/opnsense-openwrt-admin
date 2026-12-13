@@ -7,11 +7,14 @@ import os
 import sqlite3
 from contextlib import closing, nullcontext
 import subprocess
+import time
 import logs_rollout as base
 
 MVC=base.MVC
-NEW={MVC.format(kind='controllers')+'Api/PolicyController.php',MVC.format(kind='controllers')+'ConfigurationController.php',MVC.format(kind='views')+'configuration.volt',MVC.format(kind='controllers')+'DiagnosticsController.php',MVC.format(kind='views')+'diagnostics.volt',MVC.format(kind='controllers')+'PackagesController.php',MVC.format(kind='views')+'packages.volt'}|{base.SCRIPTS+n for n in ['ap_jobs.py','ap_fleet_jobs.py','ap_diagnostics.py','ap_diagnostic_store.py','ap_packages.py','ap_policy.py','ap_policy_model.py','ap_operation.py','ap_log_tunnel.py']}
-PATHS=NEW|{MVC.format(kind='controllers')+n for n in ['Api/ServiceController.php','Api/SettingsController.php','Api/LoggingController.php']}|{MVC.format(kind='views')+n for n in ['index.volt','_logging_plan.volt']}|{MVC.format(kind='models')+'Menu/Menu.xml','usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/BrokerClient.php','usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/Logger.php','usr/local/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/forms/dialogRouter.xml','usr/local/etc/rc.d/openwrtadmin','usr/local/opnsense/service/conf/actions.d/actions_openwrtadmin.conf'}|{base.SCRIPTS+n for n in ['broker.py','ap_logging.py','ap_logs.py','ap_log_adapter.py']}
+NEW={MVC.format(kind='controllers')+'Api/PolicyController.php',MVC.format(kind='controllers')+'ConfigurationController.php',MVC.format(kind='views')+'configuration.volt',MVC.format(kind='controllers')+'DiagnosticsController.php',MVC.format(kind='views')+'diagnostics.volt',MVC.format(kind='controllers')+'PackagesController.php',MVC.format(kind='views')+'packages.volt',MVC.format(kind='views')+'_ssh_trust.volt'}|{base.SCRIPTS+n for n in ['ap_jobs.py','ap_fleet_jobs.py','ap_diagnostics.py','ap_diagnostic_store.py','ap_packages.py','ap_policy.py','ap_policy_model.py','ap_operation.py','ap_log_tunnel.py','worker_management.py','worker_ipc.py','worker_status.py','runtime_config.py','ssh_trust.py']}
+NEW |= {'usr/local/opnsense/service/templates/OPNsense/OpenWrtAdmin/'+n for n in ['+TARGETS','+CHMOD','runtime.xml']}
+NEW |= {'usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/RuntimeConfig.php'}
+PATHS=NEW|{MVC.format(kind='controllers')+n for n in ['Api/GeneralController.php','Api/ServiceController.php','Api/SettingsController.php','Api/LoggingController.php']}|{MVC.format(kind='views')+n for n in ['index.volt','_logging_plan.volt','clientstats.volt']}|{MVC.format(kind='models')+'Menu/Menu.xml','usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/DhcpHelper.php','usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/BrokerClient.php','usr/local/opnsense/mvc/app/library/OPNsense/OpenWrtAdmin/Logger.php','usr/local/opnsense/mvc/app/controllers/OPNsense/OpenWrtAdmin/forms/dialogRouter.xml','usr/local/etc/rc.d/openwrtadmin','usr/local/opnsense/service/conf/actions.d/actions_openwrtadmin.conf'}|{base.SCRIPTS+n for n in ['broker.py','brokerctl.sh','ap_logging.py','ap_syslog_config.py','ap_logs.py','ap_log_adapter.py']}
 
 
 POLICY='var/db/openwrt-admin/policy/'
@@ -77,7 +80,7 @@ def deploy(payload,expected,root,backup,service,*,upgrade_existing=False):
             fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
             check_library(db)
             service=LibraryBackupService(service,db,backup)
-        return base.deploy(payload,expected,root,backup,service,allowed_paths=PATHS,allowed_new=NEW,views=['index','general','_logging_plan','logs','configuration','packages','diagnostics'])
+        return base.deploy(payload,expected,root,backup,service,allowed_paths=PATHS,allowed_new=NEW,views=['index','general','_logging_plan','logs','configuration','packages','diagnostics','clientstats'])
 
 
 class LiveService(base.LiveService):
@@ -95,6 +98,9 @@ class LiveService(base.LiveService):
         subprocess.run(['/usr/local/etc/rc.d/openwrtadmin','onestart'],check=True,capture_output=True,timeout=45)
     def health(self):
         super().health()
-        import urllib.request
-        with urllib.request.urlopen('http://127.0.0.1:9783/v1/status',timeout=10) as response:
-            if response.status!=200:raise RuntimeError('Broker health check failed')
+        for attempt in range(30):
+            result=subprocess.run(['/usr/local/bin/python3','/usr/local/opnsense/scripts/OPNsense/OpenWrtAdmin/worker_management.py','--status'],capture_output=True,text=True,timeout=10)
+            if result.returncode == 0 and json.loads(result.stdout).get('ok'):
+                return
+            time.sleep(0.2)
+        raise RuntimeError('Private worker health check failed')

@@ -54,6 +54,12 @@ class RolloutTests(unittest.TestCase):
         self.assertFalse(self.backup.exists())
         with self.assertRaises(ValueError):m.deploy({'etc/passwd':b'x'},{'etc/passwd':None},self.root,self.backup,Service())
 
+    def test_new_allowlisted_parent_is_created(self):
+        rel='usr/local/opnsense/service/templates/OPNsense/OpenWrtAdmin/+TARGETS'
+        result=m.deploy({rel:b'target'},{rel:None},self.root,self.backup,Service(),allowed_paths={rel},allowed_new={rel})
+        self.assertEqual(result['status'],'verified_backend')
+        self.assertEqual((self.root/rel).read_bytes(),b'target')
+
     def test_new_view_is_removed_on_rollback(self):
         rel=m.MVC.format(kind='views')+'logs.volt'
         (self.root/rel).parent.mkdir(parents=True)
@@ -81,3 +87,17 @@ class RolloutTests(unittest.TestCase):
     def test_symlink_refused(self):
         p=self.root/self.rel;p.unlink();p.symlink_to('/dev/null')
         with self.assertRaises(ValueError):m.deploy(self.payload,self.expected,self.root,self.backup,Service())
+
+class TemplateLintTests(unittest.TestCase):
+    def test_native_template_source_is_not_plain_xml(self):
+        try:
+            import jinja2
+        except ImportError:
+            self.skipTest('Native OPNsense/CI Jinja dependency unavailable')
+        path = 'usr/local/opnsense/service/templates/OPNsense/OpenWrtAdmin/runtime.xml'
+        source = (ROOT / 'src/opnsense/service/templates/OPNsense/OpenWrtAdmin/runtime.xml').read_bytes()
+        m.LiveService().lint({path: source})
+        with self.assertRaises(Exception):
+            m.LiveService().lint({path: b'{% if broken %}'})
+        with self.assertRaises(Exception):
+            m.LiveService().lint({'ordinary.xml': b'{% if broken %}'})

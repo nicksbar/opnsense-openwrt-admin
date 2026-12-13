@@ -151,7 +151,7 @@ class Store:
 
 class Remote:
  def inventory(self):
-  root=transport.ET.parse(transport.CONFIG).getroot()
+  root=transport.read_root(transport.CONFIG)
   return [dict(router_uuid=r.get('uuid'),label=r.findtext('hostname') or r.findtext('address'),address=r.findtext('address')) for r in root.findall('./OPNsense/OpenWrtAdmin/routers/router')]
 
  def ssh(self,router_uuid,script):return transport.ssh(router_uuid,script,response_limit=1048576)
@@ -246,7 +246,7 @@ trap 'ubus call session destroy "{\\"ubus_rpc_session\\":\\"$sid\\"}" >/dev/null
   owners=[n for n,r in effective['network'].items() if r.get('.type')=='interface' and snap['address'] in addresses(r)]
   ready={r.get('interface'):r for r in snap.get('interfaces',{}).get('interface',[]) if r.get('up')}
   if not owners or not all(n in ready for n in owners):raise PolicyError('Management interface is not operational.')
-  firewall=transport.ET.parse(transport.CONFIG).getroot().findtext('./interfaces/lan/ipaddr','')
+  firewall=transport.read_root(transport.CONFIG).findtext('./interfaces/lan/ipaddr','')
   address=str(ipaddress.IPv4Address(firewall))
   checks=['set -eu','ping -c 1 -W 2 '+shlex.quote(address)+' >/dev/null']
   if any(o['package']=='firewall' for o in plan['operations']):checks.append('fw4 check >/dev/null 2>&1')
@@ -539,8 +539,35 @@ class Manager:
     results.append(dict(router_uuid=member['router_uuid'],status='error',message='Inventory unavailable or AP busy; no changes attempted.'))
   return dict(status='ok',results=results,execution_supported=False)
 
+ def ssh_trust(self,action,data):
+  from ssh_trust import TrustStore,TrustError,address
+  allowed={'router_uuid'} if action!='trust_commit' else {'router_uuid','expected_address','revision','verified_fingerprint','operation','confirmed','actor'}
+  if set(data)!=allowed:raise PolicyError('Invalid SSH trust request fields.')
+  mid=ident(data['router_uuid'])
+  router=next((r for r in self.remote.inventory() if r['router_uuid']==mid),None)
+  if not router:raise PolicyError('AP is not in inventory.')
+  try:
+   host=address(router['address'])
+   trust=TrustStore() if self.store.root==DATA else TrustStore(self.store.root/'ssh-trust')
+   if action!='trust_commit':return dict(status='ok',trust=trust.inspect(host,scan=action=='trust_scan'))
+   if data['confirmed'] is not True or address(data['expected_address'])!=host:raise TrustError('Confirm independent verification for the unchanged inventory address.')
+   # Share the same AP lease as configuration/logging/diagnostic operations.
+   with ap_lease(mid,root=self.store.root/'ap-locks' if self.store.root!=DATA else None):
+    if any(j['status'] not in ('verified','failed','rolled_back','cancelled','completed') and any(a['router_uuid']==mid for a in j.get('aps',[])) for j in self.store.jobs()):
+     raise TrustError('Resolve the outstanding configuration job before changing SSH trust.')
+    journal=self.store.root/'fleet-jobs'/'journal.sqlite'
+    if journal.exists():
+     with closing(sqlite3.connect('file:'+str(journal)+'?mode=ro',uri=True)) as db:
+      if db.execute("SELECT 1 FROM targets WHERE ap=? AND state IN ('queued','running','interrupted') LIMIT 1",(mid,)).fetchone():
+       raise TrustError('Resolve queued, running or interrupted fleet work before changing SSH trust.')
+    result=trust.commit(host,data['revision'],data['verified_fingerprint'],data['operation'],data['actor'],mid)
+   return dict(status='ok',trust=result)
+  except TrustError as error:raise PolicyError(str(error)) from None
+  except Exception:raise PolicyError('SSH trust operation unavailable; inspect current trust before retrying. No automatic trust fallback.') from None
+
  def dispatch(self,action,data):
   if not isinstance(data,dict):raise PolicyError('JSON object required.')
+  if action in ('trust_status','trust_scan','trust_commit'):return self.ssh_trust(action,data)
   if action=='inventory_guard':
    target=ident(data['router_uuid'])
    if any(j['status'] in ACTIVE and any(a['router_uuid']==target for a in j.get('aps',[])) for j in self.store.jobs()):raise PolicyError('Wait for the configuration job before editing AP identity.')
@@ -549,7 +576,9 @@ class Manager:
   if action in ('fleet_list','fleet_start','fleet_resume','fleet_cancel','fleet_close_interrupted','fleet_archive'):
    from ap_fleet_jobs import FleetJobs
    fleet=FleetJobs(self)
-   if action=='fleet_list':return fleet.listing(data.get('archived',False))
+   if action=='fleet_list':
+    if set(data)-{'archived','terminal','limit','cursor','export'}:raise PolicyError('Unknown fleet listing field.')
+    return fleet.listing(**data)
    if action=='fleet_archive':
     fleet.store.archive(data['job_id'],now=self.clock())
     return fleet.listing()

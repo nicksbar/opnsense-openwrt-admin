@@ -22,6 +22,15 @@ class FleetTests(unittest.TestCase):
         with patch.object(FleetJobs,'launch'):
             return self.manager.dispatch('fleet_start',dict(group_id=self.group['id'],request_id=str(uuid.uuid4())))['job_id']
 
+    def test_capacity_is_global_but_not_in_evidence_export(self):
+        self.start()
+        result = self.fleet.listing(archived=True)
+        self.assertEqual(result['jobs'], [])
+        self.assertEqual(result['capacity']['active'], 1)
+        exported = self.fleet.listing(export=True)
+        self.assertNotIn('capacity', exported)
+        self.assertNotIn('capacity', exported['report'])
+
     def test_background_launch_uses_only_validated_id(self):
         job=self.start()
         with patch('ap_fleet_jobs.subprocess.run') as run:
@@ -158,3 +167,65 @@ class FleetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.manager.dispatch('fleet_list',dict(archived='false'))
         self.assertEqual(self.calls,[engine.AP,engine.OTHER])
+
+    def test_export_is_bounded_redacted_evidence_not_private_listing(self):
+        job = self.interrupted()
+        self.fleet.close_interrupted(job)
+        self.fleet.store.archive(job, now=self.clock())
+        query = dict(archived=True, terminal='terminal', limit=1)
+        page = self.manager.dispatch('fleet_list', query)
+        query.update(cursor=page['cursor'], export=True)
+        result = self.manager.dispatch('fleet_list', query)
+        self.assertNotIn('jobs', result)
+        report = result['report']
+        text = json.dumps(report)
+        for private in (engine.AP, engine.OTHER, job, self.group['id'], 'Fleet',
+                        'address', 'request', 'token', 'command', 'never-export'):
+            self.assertNotIn(private, text)
+        collection = report['collections'][0]
+        self.assertEqual([t['ap'] for t in collection['targets']], ['ap-1', 'ap-2'])
+        self.assertEqual([t['state'] for t in collection['targets']], ['abandoned', 'cancelled'])
+        self.assertEqual(collection['resolution'],
+                         dict(resolved=self.clock(), reason='read_only_collection_abandoned'))
+        self.assertEqual(collection['archived'], self.clock())
+        self.assertEqual(collection['targets'][0]['deadline'], self.clock() - 1)
+        self.assertLessEqual(len(text.encode()), 1048576)
+        self.assertEqual(self.fleet.store.status(job)[0]['state'], 'abandoned')
+        self.assertEqual(self.calls, [])
+
+    def test_export_maximum_page_and_unknown_metadata_fail_safe(self):
+        for i in range(101):
+            self.fleet.store.create(str(uuid.uuid4()), 'diagnostic',
+                                    [str(uuid.uuid4()) for _ in range(64)], now=i)
+        with self.fleet.store.tx() as db:
+            db.execute("UPDATE jobs SET kind='private-kind',created='private-label'")
+            db.execute("UPDATE targets SET state='private-output',deadline='192.0.2.1'")
+        result = self.fleet.listing(limit=100, export=True)
+        self.assertEqual(len(result['report']['collections']), 100)
+        self.assertTrue(result['next_cursor'])
+        text = json.dumps(result['report'])
+        self.assertLessEqual(len(text.encode()), 1048576)
+        for value in ('private-kind', 'private-label', 'private-output', '192.0.2.1'):
+            self.assertNotIn(value, text)
+        self.assertEqual(result['report']['collections'][0]['kind'], 'unknown')
+        self.assertEqual(result['report']['collections'][0]['targets'][0]['state'], 'unknown')
+
+    def test_listing_dispatch_rejects_unknown_or_invalid_fields(self):
+        for data in ({'unknown': True}, {'export': 'true'}, {'limit': 101},
+                     {'cursor': 'invalid'}, {'terminal': 'verified'}, {'archived': None}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                self.manager.dispatch('fleet_list', data)
+
+    def test_export_and_close_do_not_free_capacity_or_break_dedup(self):
+        job = self.interrupted()
+        with self.fleet.store.tx() as db:
+            request = db.execute('SELECT request FROM jobs WHERE id=?', (job,)).fetchone()[0]
+        self.fleet.store.ACTIVE_LIMIT = 1
+        self.fleet.store.TOTAL_LIMIT = 1
+        self.fleet.close_interrupted(job)
+        self.fleet.listing(export=True)
+        self.fleet.store.archive(job)
+        self.fleet.listing(archived=True, export=True)
+        with self.assertRaisesRegex(ValueError, 'Retained journal'):
+            self.fleet.store.create(str(uuid.uuid4()), 'diagnostic', [engine.AP])
+        self.assertEqual(self.fleet.store.create(request, 'diagnostic', [engine.AP, engine.OTHER]), job)

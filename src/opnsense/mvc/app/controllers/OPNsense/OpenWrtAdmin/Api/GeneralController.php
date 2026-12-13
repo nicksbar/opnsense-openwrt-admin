@@ -11,6 +11,7 @@ namespace OPNsense\OpenWrtAdmin\Api;
 use OPNsense\Base\ApiMutableModelControllerBase;
 use OPNsense\Core\Config;
 use OPNsense\OpenWrtAdmin\Logger;
+use OPNsense\OpenWrtAdmin\RuntimeConfig;
 use OPNsense\OpenWrtAdmin\OpenWrtAdmin;
 use OPNsense\OpenWrtAdmin\SshKeyStore;
 
@@ -61,7 +62,7 @@ class GeneralController extends ApiMutableModelControllerBase
                 Logger::info('ui.settings.save', [
                     'result' => $saveResult['result'] ?? null,
                 ]);
-                return $saveResult;
+                return RuntimeConfig::afterSave($saveResult);
             }
         }
         Logger::warning('ui.settings.save_failed', [
@@ -168,6 +169,6 @@ class GeneralController extends ApiMutableModelControllerBase
             'ssh_key_ref' => SshKeyStore::MANAGED_KEY_REF,
             'comment' => $comment,
         ]);
-        return $saveResult;
+        return RuntimeConfig::afterSave($saveResult);
     }
 }
